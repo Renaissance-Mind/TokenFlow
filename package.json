@@ -11,7 +11,7 @@
   "tokenflow": {
     "desktopProtocol": 2,
     "backgroundCollector": 1,
-    "sessionUsage": 1
+    "sessionUsage": 2
   },
   "bin": {
     "tokenflow": "dist/cli.js",

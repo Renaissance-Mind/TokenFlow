@@ -7,6 +7,7 @@ const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const root = path.resolve(desktop, '..');
 const collector = path.join(desktop, 'collector');
 await fs.access(path.join(desktop, 'dashboard/index.html'));
+await fs.copyFile(path.join(root, 'dist/session-usage-format.js'), path.join(desktop, 'dashboard/session-usage-format.js'));
 for (const name of ['progress.js','progress.css','window-chrome.js','window-chrome.css']) await fs.copyFile(path.join(desktop,'renderer',name),path.join(desktop,'dashboard',name));
 const dashboardHtml=await fs.readFile(path.join(desktop,'dashboard/index.html'),'utf8');
 const chartVendor=dashboardHtml.match(/src="\/vendor\/(echarts-[^"]+\.js)"/)[1];

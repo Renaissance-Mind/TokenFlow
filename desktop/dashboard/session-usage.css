@@ -94,6 +94,16 @@
 .session-usage td code, .session-usage td small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
 .session-usage .session-usage-number { text-align: right; font-variant-numeric: tabular-nums; }
 .session-usage th.session-usage-number { width: 14%; }
+.session-usage th.session-usage-cost { width: 24%; }
+.session-usage td .session-usage-model {
+  display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+}
+.session-usage-model span:first-child { min-width: 0; }
+.session-usage-model span + span { flex: none; white-space: nowrap; }
 .session-usage .session-usage-project {
   display: block;
   min-height: auto;

@@ -6,6 +6,7 @@ dist/
 AGENTS.md
 desktop/app/
 desktop/collector/
+desktop/dashboard/session-usage-format.js
 desktop/release/
 desktop/test-results/
 desktop/assets/*.png

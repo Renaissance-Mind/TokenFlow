@@ -30,7 +30,8 @@ export class CliClient {
   }
   request<T = any>(action: string, params: Record<string, unknown> = {}, onPhase?: (phase: "scan" | "pricing" | "upload") => void, onProgress?: (progress: ScanProgress) => void): Promise<T> {
     const localSessionUsage = action === "session-usage";
-    const entrypoint = localSessionUsage && !(this.installation.compatible && this.installation.sessionUsage)
+    const hasModelCosts = this.installation.compatible && (this.installation.sessionUsageVersion ?? 0) >= 2;
+    const entrypoint = localSessionUsage && !hasModelCosts
       ? this.bundledEntrypoint : this.installation.entrypoint;
     if (!entrypoint || (!this.installation.compatible && !localSessionUsage)) {
       return Promise.reject(new Error("Upgrade the installed CLI in Settings to enable local statistics."));

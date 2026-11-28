@@ -40,7 +40,7 @@ test('an App-installed CLI remains usable independently of App and reports local
     assert.equal(selected.node,process.execPath);assert.ok(!selected.entrypoint.startsWith(payload));
     const resolved=await findCli({home:root,env:process.env});assert.equal(resolved.entrypoint,selected.entrypoint);
     const client=new CliClient(selected);
-    assert.equal(selected.sessionUsage,true);
+    assert.equal(selected.sessionUsageVersion,2);
     await client.request('configure',{serverUrl:'https://example.com',deviceName:'Shared CLI',paused:true});
     const auto=await promisify(execFile)(selected.node,[selected.entrypoint,'sync','--auto'],{env:process.env});
     assert.equal(auto.stdout,'');assert.equal((await client.request('state')).config.autoSyncPaused,true);

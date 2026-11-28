@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { readCollectionSnapshot } from "./collection-cache.js";
 import { normalizeServerUrl, readConfig } from "./config.js";
 import { collectCodexUsage } from "./file-scan.js";
+import { formatCostShare, formatSessionTokens } from "./session-usage-format.js";
 import { readPricingCatalog } from "./server-pricing-catalog.js";
 import { expandSourcePath, readSourceInput } from "./source-input.js";
 import { initialCodexSessionRecord } from "./sources/codex-reader.js";
@@ -36,9 +37,16 @@ interface SessionMetadata {
   nickname: string | null;
 }
 
+interface ModelCost {
+  model: string;
+  costUsd: string | null;
+  costSharePercent: number | null;
+}
+
 interface SessionRow extends Omit<SessionMetadata, "nickname">, ReportTotals {
   title: string | null;
   models: string[];
+  modelCosts: ModelCost[];
   firstUsedAt: string;
   lastUsedAt: string;
 }
@@ -186,20 +194,30 @@ export async function readCodexSessionUsage(options: SessionUsageOptions = {}, s
       first = Math.min(first, at);
       last = Math.max(last, at);
     }
-    const row: SessionRow = {
-      sessionId, projectPath, parentSessionId,
-      title: (sessionId && titles.get(sessionId)) || nickname,
-      models: [...new Set(usage.map(event => event.model))].sort(),
-      firstUsedAt: new Date(first).toISOString(), lastUsedAt: new Date(last).toISOString(),
-      ...emptyTotals(),
-    };
+    const totalsByModel = new Map<string, ReportTotals>();
     for (const bucket of aggregateEvents(usage, profiles)) {
-      addTotals(row, {
+      const modelTotals = totalsByModel.get(bucket.model) ?? emptyTotals();
+      addTotals(modelTotals, {
         ...bucket,
         costUsd: bucket.pricingStatus === "priced" || bucket.recordedCostUsd !== undefined ? bucket.cost.totalUsd : null,
         unpricedTokens: bucket.pricingStatus === "unpriced" ? bucket.totalTokens - (bucket.recordedUsage?.totalTokens || 0) : 0,
       });
+      totalsByModel.set(bucket.model, modelTotals);
     }
+    const totals = emptyTotals();
+    for (const modelTotals of totalsByModel.values()) addTotals(totals, modelTotals);
+    const pricedUsd = Number(totals.costUsd);
+    const modelCosts = Array.from(totalsByModel, ([model, { costUsd }]) => ({
+      model, costUsd,
+      costSharePercent: costUsd !== null && pricedUsd > 0 ? Number(costUsd) / pricedUsd * 100 : null,
+    })).sort((a, b) => Number(b.costUsd ?? -1) - Number(a.costUsd ?? -1) || a.model.localeCompare(b.model));
+    const row: SessionRow = {
+      sessionId, projectPath, parentSessionId,
+      title: (sessionId && titles.get(sessionId)) || nickname,
+      models: [...totalsByModel.keys()].sort(), modelCosts,
+      firstUsedAt: new Date(first).toISOString(), lastUsedAt: new Date(last).toISOString(),
+      ...totals,
+    };
     report.sessions.push(row);
     const project = projects.get(projectPath) || { projectPath, sessionCount: 0, ...emptyTotals() };
     project.sessionCount++;
@@ -214,8 +232,8 @@ export async function readCodexSessionUsage(options: SessionUsageOptions = {}, s
 
 export function formatSessionUsage(report: SessionUsageReport): string {
   const amount = (row: ReportTotals) => row.costUsd === null ? "—" : `$${row.costUsd}`;
-  const tokens = (row: ReportTotals) => row.totalTokens.toLocaleString("en-US");
-  const unpriced = (row: ReportTotals) => row.unpricedTokens ? ` · ${row.unpricedTokens.toLocaleString("en-US")} unpriced tokens` : "";
+  const tokens = (row: ReportTotals) => formatSessionTokens(row.totalTokens);
+  const unpriced = (row: ReportTotals) => row.unpricedTokens ? ` · ${formatSessionTokens(row.unpricedTokens)} unpriced tokens` : "";
   const lines = [
     `Codex sessions on this device · ${report.from} to ${report.to} (${report.timeZone})`,
     `Last collection: ${report.scannedAt}`,
@@ -231,7 +249,15 @@ export function formatSessionUsage(report: SessionUsageReport): string {
   for (const session of report.sessions) {
     const title = session.title ? ` ${JSON.stringify(session.title)}` : "";
     const parent = session.parentSessionId ? ` · parent ${JSON.stringify(session.parentSessionId)}` : "";
-    lines.push(`  ${amount(session)} · ${tokens(session)} tokens · ${JSON.stringify(session.sessionId ?? "Unknown session ID")}${title} · ${JSON.stringify(session.projectPath ?? "Unknown project")}${parent}${unpriced(session)}`);
+    const singleModel = session.modelCosts.length === 1 ? ` · ${JSON.stringify(session.modelCosts[0].model)}` : "";
+    lines.push(`  ${amount(session)} · ${tokens(session)} tokens · ${JSON.stringify(session.sessionId ?? "Unknown session ID")}${title} · ${JSON.stringify(session.projectPath ?? "Unknown project")}${parent}${singleModel}${unpriced(session)}`);
+    if (session.modelCosts.length > 1) {
+      if (session.unpricedTokens && Number(session.costUsd) > 0) lines.push("    Shares of priced cost");
+      for (const { model, costUsd, costSharePercent } of session.modelCosts) {
+        const share = formatCostShare(costSharePercent, costUsd === null ? "unpriced" : "—");
+        lines.push(`    ${JSON.stringify(model)}  ${share}`);
+      }
+    }
   }
   return [...lines, ""].join("\n");
 }

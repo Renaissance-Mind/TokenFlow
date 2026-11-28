@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { collectLocalUsage } from "../src/file-scan.js";
 import { formatSessionUsage, readCodexSessionUsage } from "../src/session-usage.js";
+import { formatCostShare, formatSessionTokens } from "../src/session-usage-format.js";
 
 const originalEnv = { ...process.env };
 let home: string;
@@ -52,7 +53,44 @@ it("attributes only in-range usage to resumed, archived and forked sessions in t
   expect(report.projects).toEqual([expect.objectContaining({ projectPath, sessionCount: 2, totalTokens: 440, cachedInputTokens: 100, unpricedTokens: 320, costUsd: report.sessions[0].costUsd })]);
   expect(Number(report.totals.costUsd)).toBeGreaterThan(0);
   expect(report.totals.totalTokens).toBe(440);
-  expect(formatSessionUsage(report)).toContain("320 unpriced tokens");
+  expect(report.sessions[0].modelCosts).toEqual([{ model: "gpt-5", costUsd: report.sessions[0].costUsd, costSharePercent: 100 }]);
+  expect(report.sessions[1].modelCosts).toEqual([{ model: "unpriced-test-model", costUsd: null, costSharePercent: null }]);
+  const display = formatSessionUsage(report);
+  expect(display).toContain("0.00032M unpriced tokens");
+  expect(display).toContain('"gpt-5"');
+  expect(display).not.toContain("100%");
+});
+
+it("combines the cost of each model across buckets and bases shares on priced dollars", async () => {
+  await fs.writeFile(path.join(codex, "sessions", "multiple.jsonl"), lines(
+    meta({ id: "multiple", cwd: home }),
+    usage("2026-10-15T09:01:00Z", 100, "gpt-5-mini"),
+    usage("2026-10-15T09:02:00Z", 100, "gpt-5"),
+    usage("2026-10-15T10:01:00Z", 200, "gpt-5-mini"),
+    usage("2026-10-15T10:02:00Z", 200, "gpt-5"),
+    usage("2026-10-15T10:03:00Z", 100, "unpriced-test-model"),
+  ));
+  const report = await readCodexSessionUsage({ from: "2026-10-15", to: "2026-10-15", timeZone: "UTC" });
+  const [session] = report.sessions;
+  expect(session.totalTokens).toBe(800);
+  const [full, mini, unknown] = session.modelCosts;
+  expect(session.modelCosts.map(line => line.model)).toEqual(["gpt-5", "gpt-5-mini", "unpriced-test-model"]);
+  expect(Number(full.costUsd)).toBeGreaterThan(Number(mini.costUsd));
+  const priced = Number(full.costUsd) + Number(mini.costUsd);
+  expect(priced).toBeCloseTo(Number(session.costUsd), 8);
+  expect(full.costSharePercent).toBeCloseTo(Number(full.costUsd) / priced * 100, 6);
+  expect(mini.costSharePercent).toBeCloseTo(100 - full.costSharePercent!, 6);
+  expect(unknown).toEqual({ model: "unpriced-test-model", costUsd: null, costSharePercent: null });
+  expect(session.unpricedTokens).toBe(120);
+  const text = formatSessionUsage(report);
+  expect(text).toContain(`    "gpt-5"  ${formatCostShare(full.costSharePercent!)}\n    "gpt-5-mini"  ${formatCostShare(mini.costSharePercent!)}\n    "unpriced-test-model"  unpriced`);
+});
+
+it("uses M or B for every token count and preserves small nonzero amounts and shares", () => {
+  expect([0, 1, 320, 250_000, 1_234_567, 999_999_999, 1_000_000_000, 6_080_000_000].map(formatSessionTokens))
+    .toEqual(["0M", "0.000001M", "0.00032M", "0.25M", "1.23M", "1B", "1B", "6.08B"]);
+  expect([0, 0.01, 12.34, 99.99, 100].map(n => formatCostShare(n))).toEqual(["0%", "<0.1%", "12.3%", ">99.9%", "100%"]);
+  expect(formatCostShare(null)).toBe("—");
 });
 
 it("reads a completed collection until another pass and accounts for missing metadata on compressed rollouts", async () => {

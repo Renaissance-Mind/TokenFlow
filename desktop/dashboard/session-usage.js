@@ -1,3 +1,5 @@
+import { formatCostShare, formatSessionTokens } from './session-usage-format.js';
+
 const words = {
   en: {
     open: 'Codex sessions', title: 'Codex sessions on this device', close: 'Close',
@@ -9,6 +11,7 @@ const words = {
     scanned: date => `Collected ${date}`,
     invalidRange: 'Choose an end date on or after the start date.', failed: 'Could not read Codex usage.',
     unpriced: n => `${n} tokens have no price.`, skipped: n => `Skipped records in ${n} Codex logs.`,
+    unpricedModel: 'Unpriced', pricedShares: 'Shares of priced cost',
     previous: 'Previous', next: 'Next', removeFilter: 'Clear project filter',
   },
   zh: {
@@ -21,6 +24,7 @@ const words = {
     scanned: date => `采集于 ${date}`,
     invalidRange: '结束日期须在开始日期当天或之后。', failed: '无法读取 Codex 用量。',
     unpriced: n => `${n} 个 token 暂无价格。`, skipped: n => `${n} 份 Codex 日志含跳过的记录。`,
+    unpricedModel: '未计价', pricedShares: '占比按已计价费用计算',
     previous: '上一页', next: '下一页', removeFilter: '清除项目筛选',
   },
 };
@@ -140,11 +144,11 @@ export function createSessionUsage(request) {
     const setTotal = (name, text) => { find(`[data-total=${name}]`).textContent = text; };
     setTotal('sessions', number.format(report.sessions.length));
     setTotal('projects', number.format(report.projects.filter(row => row.projectPath !== null).length));
-    setTotal('tokens', number.format(report.totals.totalTokens));
+    setTotal('tokens', formatSessionTokens(report.totals.totalTokens));
     setTotal('costUsd', cost(report.totals));
     note.textContent = [
       t.scanned(date.format(new Date(report.scannedAt))),
-      report.totals.unpricedTokens ? t.unpriced(number.format(report.totals.unpricedTokens)) : '',
+      report.totals.unpricedTokens ? t.unpriced(formatSessionTokens(report.totals.unpricedTokens)) : '',
       report.skippedLogs ? t.skipped(number.format(report.skippedLogs)) : '',
     ].filter(Boolean).join(' · ');
     note.hidden = false;
@@ -173,6 +177,7 @@ export function createSessionUsage(request) {
       cell.scope = 'col';
       cell.textContent = t[label];
       if (['tokens', 'costUsd', 'sessions'].includes(label)) cell.className = 'session-usage-number';
+      if (!projects && label === 'costUsd') cell.classList.add('session-usage-cost');
       header.append(cell);
     }
     headings.replaceChildren(header);
@@ -216,13 +221,30 @@ export function createSessionUsage(request) {
       }
       const tokens = line.insertCell();
       tokens.className = 'session-usage-number';
-      tokens.textContent = number.format(row.totalTokens);
+      tokens.textContent = formatSessionTokens(row.totalTokens);
       const estimated = line.insertCell();
       estimated.className = 'session-usage-number';
       estimated.textContent = cost(row);
+      if (!projects) {
+        for (const { model, costUsd, costSharePercent } of row.modelCosts) {
+          const modelLine = document.createElement('small');
+          modelLine.className = 'session-usage-model';
+          const name = document.createElement('span');
+          name.textContent = model;
+          modelLine.append(name);
+          if (row.modelCosts.length > 1) {
+            const share = document.createElement('span');
+            share.textContent = formatCostShare(costSharePercent, costUsd === null ? t.unpricedModel : '—');
+            modelLine.append(' ', share);
+          }
+          estimated.append(modelLine);
+        }
+      }
       if (row.unpricedTokens) {
         const detail = document.createElement('small');
-        detail.textContent = t.unpriced(number.format(row.unpricedTokens));
+        const unpriced = t.unpriced(formatSessionTokens(row.unpricedTokens));
+        detail.textContent = !projects && row.modelCosts.length > 1 && Number(row.costUsd) > 0
+          ? unpriced + ' ' + t.pricedShares : unpriced;
         estimated.append(detail);
       }
       if (!projects) line.insertCell().textContent = date.format(new Date(row.lastUsedAt));
