@@ -191,15 +191,21 @@ try {
   const modelFixture=Array.from({length:12},(_,index)=>({agent:index===11?'antigravity':'codex',model:`model-${index}`,total_cost_usd:String(12-index),total_tokens:String((index+1)*100),unpriced_buckets:'0'}));
   for(const target of [page,panel]) {
     const result=await target.evaluate(models=>{
-      renderModelShare(models);
-      const bar=modelShareChart.getOption();
-      const result={barCount:bar.series[0].data.length,barHasAntigravity:bar.yAxis[0].data.includes('antigravity / model-11'),height:document.getElementById('modelShare').style.height};
-      setAnalyticsChartView('modelShare','pie');
-      const pie=modelShareChart.getOption();
-      result.pieCount=pie.series[0].data.length;
-      result.pieHasAntigravity=pie.series[0].data.some(item=>item.name==='antigravity / model-11');
-      setAnalyticsChartView('modelShare','bar');
-      return result;
+      const previousSummary=dashboardSummaryPayload,previousView=analyticsChartStyle('modelShare');
+      dashboardSummaryPayload={...previousSummary,models};
+      try {
+        setAnalyticsChartView('modelShare','bar');
+        const bar=modelShareChart.getOption();
+        const result={barCount:bar.series[0].data.length,barHasAntigravity:bar.yAxis[0].data.includes('antigravity / model-11'),height:document.getElementById('modelShare').style.height};
+        setAnalyticsChartView('modelShare','pie');
+        const pie=modelShareChart.getOption();
+        result.pieCount=pie.series[0].data.length;
+        result.pieHasAntigravity=pie.series[0].data.some(item=>item.name==='antigravity / model-11');
+        return result;
+      } finally {
+        dashboardSummaryPayload=previousSummary;
+        setAnalyticsChartView('modelShare',previousView);
+      }
     },modelFixture);
     assert.equal(result.barCount,12);assert.equal(result.barHasAntigravity,true);
     assert.equal(result.pieCount,12);assert.equal(result.pieHasAntigravity,true);
