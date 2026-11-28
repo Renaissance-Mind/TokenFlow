@@ -25,6 +25,7 @@ export function operationProgress(state) {
   const t = labels[state.settings.language] || labels.en;
   const zh = state.settings.language === 'zh';
   if (state.update.status === 'downloading') return { label:t.download, percent:Number.isFinite(state.update.percent) ? Math.max(0,Math.min(100,state.update.percent)) : null };
+  if (state.update.status === 'installing') return { label:zh ? '正在重启安装更新…' : 'Installing update…', percent:null };
   if (state.update.status === 'checking') return { label:t.appCheck, percent:0 };
   if (state.cli.updateStatus === 'checking') return fetching(state, t.cliCheck);
   if (state.cli.updateStatus === 'installing') return { label:t.cliInstall, percent:null };
@@ -38,7 +39,7 @@ export function operationProgress(state) {
     return { label:phase + ' · ' + count + (zh ? ' 文件' : ' files') + ' · ' + bytes(progress.readBytes), shortLabel:phase + ' · ' + count + (zh ? ' 文件' : ' files'), percent:progress.percent };
   }
   if (state.pendingRequests || state.fetchProgress?.activeRequests) return fetching(state, t.fetch);
-  if (state.update.status === 'downloaded') return { label:t.downloaded, percent:100 };
+  if (state.update.status === 'downloaded') return { label:state.update.restartAt === undefined ? (zh ? '更新将在下次启动时生效' : 'Update on next launch') : t.downloaded, percent:100 };
   if (state.update.status === 'available') return { label:t.available + (state.update.version ? ' · v' + state.update.version : ''), percent:0 };
   return null;
 }

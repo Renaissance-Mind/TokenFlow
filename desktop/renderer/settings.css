@@ -184,3 +184,14 @@
   .setting-copy small { font-size: 15px; }
   .settings-page .setting-row { padding: 25px 0; }
 }
+.app-update-row .version-line { gap: 10px; }
+.app-update-row .cli-actions button { white-space: normal; max-width: 260px; }
+.app-update-row #updateStatus { overflow-wrap: anywhere; min-width: 0; }
+.app-update-row #updateStatus.update-error { color: #a3372b; }
+.settings-page .update-recheck { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 4px; border-radius: 5px; }
+.update-recheck img { width: 16px; height: 16px; opacity: .7; }
+.update-recheck.checking img { animation: spin 1s linear infinite; }
+@media (max-width: 1200px) {
+  .app-update-row { grid-template-columns: 48px minmax(0, 1fr); gap: 20px; }
+  .settings-page .app-update-row .cli-actions { grid-column: 2; flex-direction: row; flex-wrap: wrap; }
+}

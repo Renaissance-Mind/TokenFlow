@@ -16,8 +16,9 @@ contextBridge.exposeInMainWorld("tokenflow", Object.freeze({
   upgradeCli: () => ipcRenderer.invoke("tokenflow:cli-update", "install"),
   logout: () => ipcRenderer.invoke("tokenflow:logout"),
   checkUpdate: () => ipcRenderer.invoke("tokenflow:update", "check"),
-  downloadUpdate: () => ipcRenderer.invoke("tokenflow:update", "download"),
-  installUpdate: () => ipcRenderer.invoke("tokenflow:update", "install"),
+  downloadUpdate: (mode?: string, version?: string) => ipcRenderer.invoke("tokenflow:update", "download", mode, version),
+  installUpdate: (version?: string) => ipcRenderer.invoke("tokenflow:update", "install", undefined, version),
+  deferUpdate: (version: string) => ipcRenderer.invoke("tokenflow:update", "defer", undefined, version),
   openSettings: (section?: string) => ipcRenderer.invoke("tokenflow:open-settings", section),
   onSettingsSection: (callback: (section: string) => void) => {
     const listener=(_event: unknown, section: string)=>callback(section);

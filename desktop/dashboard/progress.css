@@ -3,3 +3,12 @@
 @keyframes activity-progress{0%{transform:translateX(0)}100%{transform:translateX(108%)}}
 @media(prefers-reduced-motion:reduce){.progress-track.indeterminate .progress-fill{animation:none;transform:translateX(35%)}.progress-fill{transition:none}}
 @media(max-width:700px){.operation-progress{padding:0 20px;gap:12px;font-size:11px}.operation-progress>span:first-child{min-width:0}.operation-progress #progressPercent{font-size:11px}}
+.app-restart-notice{position:fixed;z-index:125;right:24px;bottom:24px;width:min(470px,calc(100vw - 48px));box-sizing:border-box;padding:16px 18px;display:grid;gap:14px;border:1px solid var(--line,#e0e5ed);border-radius:12px;background:#fff;color:#182230;box-shadow:0 8px 32px #18223026;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.app-restart-notice[hidden]{display:none!important}
+.app-restart-copy strong{font-weight:600;font-size:15px}
+.app-restart-copy p{margin:7px 0 0;color:#667085;font-size:13px;line-height:1.5}
+.app-restart-copy .app-restart-error{color:#a3372b}
+.app-restart-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.app-restart-notice .app-restart-actions button{font:inherit;min-height:34px;border-radius:7px;padding:6px 12px;cursor:pointer;border:1px solid #d0d5dd;color:#344054;background:#fff}
+.app-restart-notice .app-restart-actions .app-restart-now{color:#fff;background:#2563eb;border-color:#2563eb;font-variant-numeric:tabular-nums;min-width:124px}
+.app-restart-actions button:disabled{opacity:.55;cursor:wait}

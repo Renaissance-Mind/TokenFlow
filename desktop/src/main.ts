@@ -3,7 +3,8 @@ import { DashboardRequests } from "./dashboard-requests.js";
 import { DashboardRecovery } from "./dashboard-recovery.js";
 import { NetworkProgress } from "./network-progress.js";
 import { desktopReleasesUrl, hasMacUpdateSignature } from "./update-signature.js";
-import { app, BrowserWindow, WebContentsView, Menu, Tray, nativeImage, ipcMain, shell, screen, session, safeStorage, powerMonitor, dialog, net, protocol } from "electron";
+import { blocksCliUpgrade, canCheckUpdate, canDownloadUpdate, deferRestart, downloadReady, updateFailed, type AppUpdateState } from "./app-update.js";
+import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, Menu, Tray, nativeImage, ipcMain, shell, screen, session, safeStorage, powerMonitor, dialog, net, protocol } from "electron";
 import type { IpcMainInvokeEvent, Point, Rectangle, WebContents } from "electron";
 import updater from "electron-updater";
 import fs from "node:fs/promises";
@@ -67,6 +68,7 @@ let dashboardAuthKind = "";
 let dashboardBearer: string | null = null;
 let loginController: AbortController | null = null;
 let shuttingDown = false;
+let updateRestartTimer: NodeJS.Timeout | undefined;
 let loggingOut = false;
 let ready = false;
 const timers: NodeJS.Timeout[] = [];
@@ -699,7 +701,7 @@ async function selectCli(value: CliInstallation): Promise<void> {
     updateStatus: value.compatible ? "idle" : "required" };
 }
 async function upgradeCli(): Promise<void> {
-  if (["installing", "checking"].includes(state.cli.updateStatus) || state.loginBusy || loggingOut || shuttingDown) return;
+  if (["installing", "checking"].includes(state.cli.updateStatus) || state.loginBusy || loggingOut || shuttingDown || blocksCliUpgrade(state.update)) return;
   const checkedVersion = state.cli.availableVersion;
   state.cli.updateStatus = "installing"; state.error = null; emit();
   try {
@@ -842,36 +844,78 @@ function handle(name: string, action: (...args: any[]) => unknown): void {
     catch (error) { state.error = message(error); emit(); throw new Error(state.error); }
   });
 }
-async function updateAction(action: unknown): Promise<void> {
-  if (state.cli.updateStatus === "installing") throw new Error("Wait for the CLI update to finish");
-  if (action === "download" && state.update.status === "manual") {
-    await shell.openExternal(desktopReleasesUrl); return;
+function setUpdate(next: AppUpdateState): void {
+  state.update = next; emit();
+}
+function failUpdate(error: unknown): void {
+  const next = updateFailed(state.update, message(error));
+  if (next !== state.update) setUpdate(next);
+}
+function readyUpdate(version: string): void {
+  const next = downloadReady(state.update, version, Date.now());
+  if (next === state.update || shuttingDown) return;
+  if (next.restartAt !== undefined) {
+    updateRestartTimer = setTimeout(() => { void installAppUpdate().catch(finishUpdateFailure); }, Math.max(0, next.restartAt - Date.now()));
   }
+  setUpdate(next);
+}
+function finishUpdateFailure(error: unknown): void {
+  console.error("Unable to install TokenFlow update:", message(error));
+  autoUpdater.autoInstallOnAppQuit = false;
+  app.quit();
+}
+async function installAppUpdate(): Promise<void> {
+  if (shuttingDown || state.update.status !== "downloaded" || state.cli.updateStatus === "installing") return;
+  clearTimeout(updateRestartTimer);
+  shuttingDown = true;
+  setUpdate({ ...state.update, status: "installing", restartAt: undefined });
+  await shutdown();
+  // Native installation should terminate the old process and relaunch it.
+  // If it cannot, finish quitting rather than leaving a stopped collector alive.
+  const fallback = setTimeout(() => finishUpdateFailure("Installer did not quit TokenFlow"), 20_000);
+  app.once("quit", () => clearTimeout(fallback));
+  autoUpdater.once("error", finishUpdateFailure);
+  autoUpdater.quitAndInstall(true, true);
+}
+async function updateAction(action: unknown, mode?: unknown, version?: unknown): Promise<void> {
+  if (shuttingDown) return;
+  if (action === "defer") {
+    const next = deferRestart(state.update, version);
+    if (next !== state.update) { clearTimeout(updateRestartTimer); setUpdate(next); }
+    return;
+  }
+  if (state.cli.updateStatus === "installing") return;
   if (action === "install") {
-    if (state.update.status !== "downloaded") throw new Error("Download an update first");
-    shuttingDown = true; await shutdown(); autoUpdater.quitAndInstall(false, true); return;
+    if (version !== undefined && version !== state.update.version) return;
+    await installAppUpdate().catch(finishUpdateFailure); return;
   }
-  if (action === "download") { await autoUpdater.downloadUpdate(); return; }
+  if (action === "download") {
+    if (state.update.status === "manual") { await shell.openExternal(desktopReleasesUrl); return; }
+    if (!canDownloadUpdate(state.update, version)) return;
+    if (mode !== undefined && mode !== "restart" && mode !== "onQuit") throw new Error("Invalid update installation mode");
+    setUpdate({ ...state.update, status: "downloading", percent: undefined, staging: undefined,
+      installMode: mode ?? state.update.installMode ?? "onQuit", retryDownload: false, message: undefined });
+    await autoUpdater.downloadUpdate().catch(failUpdate);
+    return;
+  }
   if (action !== "check") throw new Error("Invalid update action");
-  if (!app.isPackaged) { state.update = { status: "current", message: "Updates are available in the installed app." }; return; }
-  state.update = { status: "checking" }; emit();
-  if (process.platform === "darwin" && !await hasMacUpdateSignature(process.execPath)) {
-    state.update = { status: "manual", message: state.settings.language === "zh"
-      ? "当前 App 使用旧签名。请下载最新 macOS 安装包，退出 TokenFlow 后替换应用程序中的 App；账号和用量记录会保留。完成这一次手动安装后即可使用应用内更新。"
-      : "This App uses a legacy signature. Download the latest macOS installer, quit TokenFlow, and replace the App in Applications. Your account and usage history are retained. In-app updates will work after this one-time installation." };
-    return;
-  }
-  if (!await readOptional(path.join(process.resourcesPath, "app-update.yml"))) {
-    state.update = { status: "manual", message: state.settings.language === "zh"
-      ? "此构建缺少应用内更新配置。请通过安装包更新 TokenFlow。"
-      : "This build is missing its update configuration. Use the installer to update TokenFlow." };
-    return;
-  }
-  // app-update.yml points to the static desktop-latest release feed. Reading
-  // its manifest avoids GitHub's shared anonymous REST API quota entirely.
-  await autoUpdater.checkForUpdates();
+  if (!canCheckUpdate(state.update)) return;
+  if (!app.isPackaged) { setUpdate({ status: "development" }); return; }
+  setUpdate({ ...state.update, status: "checking", message: undefined, retryDownload: false, installMode: undefined });
+  try {
+    if (process.platform === "darwin" && !await hasMacUpdateSignature(process.execPath)) {
+      setUpdate({ status: "manual", manualReason: "signature" }); return;
+    }
+    if (!await readOptional(path.join(process.resourcesPath, "app-update.yml"))) {
+      setUpdate({ status: "manual", manualReason: "feed" }); return;
+    }
+    // The static desktop-latest release feed avoids anonymous GitHub REST quotas.
+    await autoUpdater.checkForUpdates();
+    if (state.update.status === "checking") failUpdate(new Error("The updater did not return an update status."));
+  } catch (error) { failUpdate(error); }
 }
 async function shutdown(): Promise<void> {
+  clearTimeout(updateRestartTimer);
   dashboardRecovery?.dispose();
   loginController?.abort(); timers.forEach(clearInterval); clearTimeout(deviceTimer);
   configWatcher?.close();
@@ -983,16 +1027,28 @@ async function initialize(): Promise<void> {
   handle("refresh-dashboard", refreshAllReports);
   handle("resize-tray", resizePopup);
   handle("api-token", setApiToken); handle("cli-update", (action) => action === "check" ? checkCliUpdate() : upgradeCli()); handle("open-settings", showSettings); handle("logout", logoutDesktop);
-  handle("update", async (action: unknown) => {
-    try { await updateAction(action); }
-    catch (error) { state.update = { status: "error", message: message(error) }; throw error; }
+  handle("update", updateAction);
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on("update-available", (info) => {
+    if (state.update.status === "checking") setUpdate({ status: "available", version: info.version, checkedAt: new Date().toISOString() });
   });
-  autoUpdater.autoDownload = false; autoUpdater.autoInstallOnAppQuit = false;
-  autoUpdater.on("update-available", (info) => { state.update = { status: "available", version: info.version }; emit(); });
-  autoUpdater.on("update-not-available", () => { state.update = { status: "current" }; emit(); });
-  autoUpdater.on("download-progress", (progress) => { state.update = { ...state.update, status: "downloading", percent: progress.percent }; emit(); });
-  autoUpdater.on("update-downloaded", (info) => { state.update = { status: "downloaded", version: info.version }; emit(); });
-  autoUpdater.on("error", (error) => { state.update = { status: "error", message: message(error) }; emit(); });
+  autoUpdater.on("update-not-available", () => {
+    if (state.update.status === "checking") setUpdate({ status: "current", checkedAt: new Date().toISOString() });
+  });
+  autoUpdater.on("download-progress", (progress) => {
+    if (state.update.status === "downloading") setUpdate({ ...state.update, percent: progress.percent });
+  });
+  autoUpdater.on("update-downloaded", (info) => {
+    if (state.update.status !== "downloading") return;
+    // On macOS the native updater still has to stage and verify the ZIP.
+    if (process.platform === "darwin") setUpdate({ ...state.update, version: info.version, percent: 100, staging: true });
+    else readyUpdate(info.version);
+  });
+  if (process.platform === "darwin") nativeUpdater.on("update-downloaded", () => {
+    if (state.update.version) readyUpdate(state.update.version);
+  });
+  autoUpdater.on("error", failUpdate);
   configureLoginItem(); await marker(); await configureScheduler();
   timers.push(setInterval(() => { void marker().catch((error) => { state.error = message(error); emit(); }); }, 30_000));
   powerMonitor.on("resume", () => { refreshAllReports(); void dashboardRecovery?.ensure(); void refreshLocalSnapshot().catch(error => { state.notice = message(error); emit(); }); });
