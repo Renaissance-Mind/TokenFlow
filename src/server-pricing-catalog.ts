@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { tokenFlowFetch } from "./http-client.js";
+import { tokenFlowFetch, type HttpResponse } from "./http-client.js";
 import os from "node:os";
 import path from "node:path";
 import { tokenUsageDir } from "./config.js";
@@ -126,7 +126,7 @@ export async function refreshPricingCatalog(
   home = os.homedir(),
 ): Promise<{ catalog: PricingCatalog | null; warning?: string }> {
   const cached = await readPricingCatalog(serverUrl, home);
-  let response: Response;
+  let response: HttpResponse;
   try {
     response = await tokenFlowFetch(`${serverUrl}/api/pricing/catalog`, {
       headers: cached ? { "If-None-Match": `"${cached.version}"` } : {},

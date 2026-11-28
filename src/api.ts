@@ -8,7 +8,7 @@ import {
 } from "./ingest-payload.js";
 import type { RemoteApiTokenStatus, RemoteDeviceStatus } from "./status.js";
 import type { UsageBucket } from "./types.js";
-import { tokenFlowFetch } from "./http-client.js";
+import { tokenFlowFetch, type HttpRequestOptions, type HttpResponse } from "./http-client.js";
 
 const INGEST_CHUNK_SIZE = 20;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -231,7 +231,7 @@ async function requestJsonOnce(
   body?: unknown,
   bearerToken?: string,
 ): Promise<Record<string, unknown>> {
-  let response: Response;
+  let response: HttpResponse;
   try {
     response = await fetchWithTimeout(url, {
       method,
@@ -253,7 +253,7 @@ async function requestJsonOnce(
   return data;
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+async function fetchWithTimeout(url: string, init: HttpRequestOptions): Promise<HttpResponse> {
   const timeoutMs = requestTimeoutMs(url, init);
   const controller = new AbortController();
   let timedOut = false;
@@ -271,7 +271,7 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   }
 }
 
-function requestTimeoutMs(url: string, init: RequestInit): number {
+function requestTimeoutMs(url: string, init: HttpRequestOptions): number {
   const largeSnapshot = new URL(url).pathname === "/api/ingest"
     && typeof init.body === "string" && Buffer.byteLength(init.body) > 1024 * 1024;
   const defaultTimeout = largeSnapshot ? 180_000 : REQUEST_TIMEOUT_MS;
