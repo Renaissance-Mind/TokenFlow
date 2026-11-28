@@ -1,0 +1,1 @@
+Public test-only TLS fixtures for the real local HTTP/1.1 and HTTP/2 regression server. The server key is intentionally checked in; it is not used for real services. Trust is scoped to the child test process through NODE_EXTRA_CA_CERTS. The CA private key was discarded.

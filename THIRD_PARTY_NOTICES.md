@@ -49,6 +49,13 @@ runtime libraries are identified separately below.
 - License: MIT
 - Used for: streaming decompression of local Codex and dsh Zstandard session logs on Node.js 20+.
 
+## Undici (runtime dependency)
+
+- Project: https://github.com/nodejs/undici
+- Copyright: Copyright (c) Matteo Collina and Undici contributors
+- License: MIT
+- Used for: stable HTTP/1.1 connection pooling for the standalone CLI across supported Node.js versions.
+
 ## smol-toml (runtime dependency)
 
 - Project: https://github.com/squirrelchat/smol-toml
