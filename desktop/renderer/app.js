@@ -1,4 +1,5 @@
 import {createWidgetEditor} from './widget-editor.js';
+import {renderUpdateControls, createRestartNotice} from './app-update.js';
 import {renderProgress} from './progress.js';
 import {renderWindowChrome} from './window-chrome.js';
 const $ = (id) => document.getElementById(id);
@@ -27,6 +28,7 @@ Object.assign(texts.zh,{
 let current, dirty = false, switchingAccount = false, languageSaving=false;
 let activeSection=sessionStorage.getItem('tokenflow-settings-section')||'pageTitle';
 const trayEditor=createWidgetEditor();
+const renderRestartNotice=createRestartNotice();
 const number = (n) => Number(n || 0).toLocaleString();
 const time = (value) => value ? new Date(value).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '—';
 const localDate = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
@@ -42,7 +44,7 @@ function renderActivity(state) {
 }
 function render(state) {
   if (state.hasDashboard && (current?.account?.id !== state.account?.id || (current?.loginBusy && !state.loginBusy))) switchingAccount = false;
-  current = state; renderWindowChrome(state);renderProgress(state);
+  current = state; renderWindowChrome(state);renderProgress(state);renderRestartNotice(state);
   const lang = state.settings.language === 'zh' ? 'zh' : 'en';
   const t = texts[lang]; document.documentElement.lang = lang;
   document.querySelectorAll('[data-text]').forEach((node) => { node.textContent = t[node.dataset.text]; });
@@ -119,7 +121,7 @@ function render(state) {
   const updating = ['checking','installing'].includes(state.cli.updateStatus);
   $('checkCliUpdate').disabled = updating;
   $('upgradeCli').hidden = !['required','available','error'].includes(state.cli.updateStatus);
-  $('upgradeCli').disabled = updating || state.loginBusy;
+  $('upgradeCli').disabled = updating || state.loginBusy || ['downloading','installing'].includes(state.update.status) || state.update.restartAt !== undefined;
   $('cliUpdateStatus').textContent = t[state.cli.updateStatus] || '';
   if (state.cli.availableVersion && state.cli.updateStatus === 'available') $('cliUpdateStatus').textContent += ' · v' + state.cli.availableVersion;
   const sources = state.summary?.sources || [];
@@ -131,14 +133,7 @@ function render(state) {
     el.append(name,status,location); return el;
   }));
   $('scanned').textContent = t.scanned + ' ' + time(state.summary?.scannedAt);
-  $('downloadUpdate').hidden = !['available','manual'].includes(state.update.status);
-  $('downloadUpdate').textContent = state.update.status === 'manual' ? (state.settings.language === 'zh' ? '下载安装包 ↗' : 'Download installer ↗') : t.download;
-  $('installUpdate').hidden = state.update.status !== 'downloaded';
-  $('update').disabled = ['checking','downloading','downloaded'].includes(state.update.status) || updating;
-  $('downloadUpdate').disabled = state.update.status === 'downloading' || updating;
-  $('installUpdate').disabled = updating;
-  $('updateStatus').classList.toggle('status-current',state.update.status==='current');
-  $('updateStatus').textContent = state.update.message || ({current:t.current,checking:t.checking,available:t.available,downloading:t.downloading + ' ' + Math.round(state.update.percent || 0) + '%',downloaded:t.downloaded,error:t.error})[state.update.status] || '';
+  renderUpdateControls(state);
 }
 async function run(action) {
   try { await action(); } catch (error) { $('error').textContent = String(error.message); $('error').hidden = false; }
@@ -194,8 +189,10 @@ if (!window.tokenflow) {
   $('logout').onclick = () => run(() => window.tokenflow.logout());
   $('settingsShortcut').onclick = () => run(() => window.tokenflow.openSettings());
   $('update').onclick = () => run(() => window.tokenflow.checkUpdate());
-  $('downloadUpdate').onclick = () => run(() => window.tokenflow.downloadUpdate());
-  $('installUpdate').onclick = () => run(() => window.tokenflow.installUpdate());
+  $('recheckUpdate').onclick = () => run(() => window.tokenflow.checkUpdate());
+  $('downloadUpdate').onclick = () => run(() => window.tokenflow.downloadUpdate(current.update.status === 'error' ? undefined : 'restart', current.update.version));
+  $('downloadOnQuit').onclick = () => run(() => window.tokenflow.downloadUpdate('onQuit', current.update.version));
+  $('installUpdate').onclick = () => run(() => window.tokenflow.installUpdate(current.update.version));
   $('checkCliUpdate').onclick = () => run(() => window.tokenflow.checkCliUpdate());
   $('upgradeCli').onclick = () => run(() => window.tokenflow.upgradeCli());
   setInterval(() => { if (current?.busy) renderActivity(current); }, 1000);

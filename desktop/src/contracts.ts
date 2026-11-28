@@ -1,3 +1,4 @@
+import type { AppUpdateState } from "./app-update.js";
 import type { FetchProgress } from "./network-progress.js";
 export const trayWidgetIds = ["overview", "trend", "models", "activity", "composition", "devices", "cache", "output"] as const;
 export type TrayWidget = typeof trayWidgetIds[number];
@@ -51,6 +52,6 @@ export interface DesktopState {
   fetchProgress: FetchProgress | null;
   requestProgress: { completed: number; total: number };
   settingsOpen: boolean;
-  update: { status: string; version?: string; percent?: number; message?: string };
+  update: AppUpdateState;
 }
 export interface DesktopSecret { serverUrl: string; desktopToken: string; deviceId: string }
