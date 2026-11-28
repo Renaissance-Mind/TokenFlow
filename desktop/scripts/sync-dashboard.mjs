@@ -50,7 +50,9 @@ try {
   replaceOnce('function renderDailyTrend(payload, options = {}) {','function renderDailyTrend(payload, options = {}) {\n      if (window.tokenflowMini && !window.tokenflowMini.widgets.includes("trend")) return;');
   replaceOnce('function heatmapParams(days = HEATMAP_DAYS) {\n      const params = filterParams();', 'function heatmapParams(days = HEATMAP_DAYS) {\n      const params = filterParams();\n      if (window.tokenflowMini) params.set(\'to\', selectedToDate());');
   const modelItems="function renderModelShare(models) {\n      const items = models\n        .slice()\n        .sort((a, b) => numberValue(b.total_cost_usd) - numberValue(a.total_cost_usd))\n        .slice(0, 8)";
-  replaceOnce(modelItems,modelItems.replace('.slice(0, 8)','.slice(0, window.tokenflowMini ? 4 : 8)'));
+  replaceOnce(modelItems,modelItems.replace('\n        .slice(0, 8)',''));
+  replaceOnce("      if (!items.length) {\n        modelShareChart = setChartEmpty('modelShare', modelShareChart, t('state.noModelUsage'));",
+    "      const chart = document.getElementById('modelShare');\n      chart.style.height = Math.max(window.tokenflowMini ? 144 : 280, items.length * 28 + 32) + 'px';\n      modelShareChart?.resize();\n      if (!items.length) {\n        modelShareChart = setChartEmpty('modelShare', modelShareChart, t('state.noModelUsage'));");
   replaceOnce("const selected = document.getElementById('deviceFilter').value;\n      const data = await api(endpoints.devices);",
     "applyDesktopDevices(await api(endpoints.devices));\n    }\n    function applyDesktopDevices(data) {\n      const selected = document.getElementById('deviceFilter').value;");
   const deviceTable = html.match(/document\.getElementById\('devices'\)\.innerHTML = rowsOrEmpty\(summary\.devices[^;]+;/)?.[0];

@@ -12,7 +12,6 @@ while(main.firstChild)archive.append(main.firstChild);
 main.append(archive);
 const content=document.createElement('div');content.id='miniWidgets';
 for(const [name,node] of Object.entries(widgets)){node.dataset.miniWidget=name;content.append(node);}
-const modelLimit=document.createElement('span');modelLimit.className='mini-model-limit';modelLimit.textContent='Top 4';widgets.models.querySelector('.section-head').append(modelLimit);
 main.append(content);
 const loading=document.createElement('p');loading.id='miniLoading';loading.setAttribute('role','status');main.insertBefore(loading,content);
 document.querySelector('.desktop-toolbar').outerHTML=`<header class="mini-header">
@@ -27,7 +26,7 @@ document.querySelector('.desktop-toolbar').outerHTML=`<header class="mini-header
 </header>`;
 let latest,revision='',running=false,pending=false,started=false,lastHeight=0,lastError='';
 const media=matchMedia('(prefers-color-scheme: dark)');
-const words={en:{local:'This device',cloud:'Synced data',cached:'Synced data (cached)',today:'Today',week:'7D',month:'30D',models:'Top 4',actions:'Dashboard actions',range:'Time range',settings:'Customize popup',refresh:'Refresh',open:'Open Dashboard',loading:'Loading Dashboard…'},zh:{local:'本机数据',cloud:'同步数据',cached:'同步数据（缓存）',today:'今日',week:'7天',month:'30天',models:'前4个模型',actions:'Dashboard 操作',range:'时间范围',settings:'设置小窗',refresh:'刷新',open:'打开 Dashboard',loading:'正在读取 Dashboard…'}};
+const words={en:{local:'This device',cloud:'Synced data',cached:'Synced data (cached)',today:'Today',week:'7D',month:'30D',actions:'Dashboard actions',range:'Time range',settings:'Customize popup',refresh:'Refresh',open:'Open Dashboard',loading:'Loading Dashboard…'},zh:{local:'本机数据',cloud:'同步数据',cached:'同步数据（缓存）',today:'今日',week:'7天',month:'30天',actions:'Dashboard 操作',range:'时间范围',settings:'设置小窗',refresh:'刷新',open:'打开 Dashboard',loading:'正在读取 Dashboard…'}};
 function resize(){
   const height=Math.ceil(document.querySelector('.mini-header').getBoundingClientRect().height+main.getBoundingClientRect().height);
   if(Math.abs(height-lastHeight)>1){lastHeight=height;void window.tokenflow.resizeTray(height);}
@@ -94,7 +93,6 @@ function update(state){
   document.querySelector('[data-mini-range="30"]').textContent=t.month;
   document.querySelector('.mini-actions').setAttribute('aria-label',t.actions);
   document.querySelector('.mini-ranges').setAttribute('aria-label',t.range);
-  modelLimit.textContent=t.models;
   for(const button of document.querySelectorAll('[data-mini-range]'))button.setAttribute('aria-pressed',String(Number(button.dataset.miniRange)===state.settings.trayRange));
   actions();
   const key=JSON.stringify([window.tokenflowDashboard.currentDate(),state.dashboardSource,state.dashboardRevision,state.reportingTimeZone,state.dashboardSource==='local'?state.localUsageRevision:'',state.settings.serverUrl,state.account?.id,state.settings.trayRange,state.settings.trayWidgets,state.settings.language]);
