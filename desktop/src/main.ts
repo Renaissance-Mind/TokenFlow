@@ -20,7 +20,7 @@ import { sameRendererLocation } from "./ipc-origin.js";
 import { CliClient } from "./cli-client.js";
 import { compareVersions, latestCliVersion, withCliVersion } from "./cli-update.js";
 import { CloudDashboardCache } from "./cloud-dashboard-cache.js";
-import { collectorHome, findCli, installCli, rememberCli, type CliInstallation } from "./cli-installation.js";
+import { collectorHome, ensureBundledCli, findCli, installCli, rememberCli, type CliInstallation } from "./cli-installation.js";
 import { appSettings, sharedSettings } from "./settings.js";
 import { trayAnchor, trayClickHandler, trayPopupBounds } from "./tray-placement.js";
 
@@ -944,16 +944,7 @@ async function initialize(): Promise<void> {
   dataHome = await collectorHome();
   cloudDashboardCache = new CloudDashboardCache(path.join(app.getPath("userData"), "cloud-dashboard-cache.json"));
   await fs.mkdir(dataHome, { recursive: true });
-  installation = await findCli({ fallbackNode: standaloneNode() });
-  if (!installation) {
-    let node = standaloneNode();
-    if (!node) {
-      const found = await findCli({ env: { ...process.env, TOKENFLOW_CLI_PATH: path.resolve(here, "../../dist/cli.js") } });
-      node = found?.node || "";
-    }
-    if (!node) throw new Error("The installer did not contain its standalone Node runtime");
-    installation = await installCli(runtime, node, { copyRuntime: app.isPackaged });
-  }
+  installation = await ensureBundledCli(runtime, standaloneNode(), { copyRuntime: app.isPackaged });
   await selectCli(installation);
   const result = await readCollector(); let config = result.config;
   if (!config && installation.compatible) {

@@ -6,7 +6,7 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {CliClient} from '../app/cli-client.js';
-import {collectorHome,findCli,inspectCli,installCli,rememberCli} from '../app/cli-installation.js';
+import {collectorHome,ensureBundledCli,findCli,inspectCli,installCli,rememberCli} from '../app/cli-installation.js';
 const payload=path.resolve('collector');
 test('reuses an installed CLI, preserves legacy config, and upgrades its existing terminal entrypoint',async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'tokenflow-reuse-'));
@@ -22,6 +22,8 @@ test('reuses an installed CLI, preserves legacy config, and upgrades its existin
     assert.equal(await collectorHome(root,{}),path.join(root,'.tokenusage'));
     const options={home:root,env:{PATH:bin,TOKENFLOW_CLI_PATH:path.join(pkg,'dist','cli.js')},fallbackNode:process.execPath};
     const existing=await findCli(options);assert.equal(existing.source,'installed');assert.equal(existing.compatible,false);
+    const explicit=await ensureBundledCli(payload,process.execPath,{home:root,env:options.env});
+    assert.equal(explicit.entrypoint,existing.entrypoint);
     const upgraded=await installCli(payload,process.execPath,{home:root,env:{TOKENFLOW_DESKTOP_DATA:path.join(root,'app')},replace:existing});
     assert.equal(upgraded.entrypoint,existing.entrypoint);assert.equal(upgraded.compatible,true);
     assert.equal(await fs.readFile(path.join(root,'.tokenusage','config.json'),'utf8'),original);
@@ -54,6 +56,27 @@ test('an App-installed CLI remains usable independently of App and reports local
     assert.equal(report.agent,'codex');assert.equal(report.from,'2026-10-14');assert.deepEqual(report.sessions,[]);
   }finally{process.env=old;await fs.rm(root,{recursive:true,force:true});}
 });
+test('a newer bundled CLI replaces App selection without overwriting an older global install',async()=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'tokenflow-bundled-upgrade-'));
+  try{
+    const data=path.join(root,'data'),bin=path.join(root,'global-bin'),pkg=path.join(bin,'node_modules','@renaissancemind','tokenflow');
+    await fs.mkdir(bin,{recursive:true});await fs.mkdir(path.dirname(pkg),{recursive:true});await fs.cp(payload,pkg,{recursive:true});
+    const manifestFile=path.join(pkg,'package.json'),manifest=JSON.parse(await fs.readFile(manifestFile,'utf8'));
+    manifest.version='0.0.1';await fs.writeFile(manifestFile,JSON.stringify(manifest));
+    if(process.platform!=='win32')await fs.symlink(path.join(pkg,'dist','cli.js'),path.join(bin,'tokenflow'));
+    const env={TOKENFLOW_HOME:data,PATH:bin,SHELL:'/bin/zsh'};
+    const existing=await findCli({home:root,env,fallbackNode:process.execPath});
+    assert.equal(existing.source,'installed');assert.equal(existing.compatible,true);assert.equal(existing.version,'0.0.1');
+    const selected=await ensureBundledCli(payload,process.execPath,{home:root,env});
+    const bundledVersion=JSON.parse(await fs.readFile(path.join(payload,'package.json'),'utf8')).version;
+    assert.equal(selected.source,'managed');assert.equal(selected.version,bundledVersion);assert.notEqual(selected.entrypoint,existing.entrypoint);
+    assert.equal(JSON.parse(await fs.readFile(manifestFile,'utf8')).version,'0.0.1');
+    const resolved=await findCli({home:root,env:{...env,TOKENFLOW_DESKTOP_DATA:path.join(root,'app')},fallbackNode:process.execPath});
+    assert.equal(resolved.entrypoint,selected.entrypoint);
+    const launched=await promisify(execFile)(process.execPath,[path.join(data,'cli-launcher.mjs'),'--version']);
+    assert.equal(launched.stdout.trim(),bundledVersion);
+  }finally{await fs.rm(root,{recursive:true,force:true});}
+});
 test('CLI cancellation releases only its own sync lock and leaves authorization intact',async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'tokenflow-cancel-'));const old={...process.env};
   try{
@@ -84,7 +107,7 @@ test('installing a global CLI after App makes both App and its terminal launcher
     manifest.version=globalVersion;
     await fs.writeFile(path.join(pkg,'package.json'),JSON.stringify(manifest));
     if(process.platform!=='win32')await fs.symlink(path.join(pkg,'dist','cli.js'),path.join(bin,'tokenflow'));
-    const selected=await findCli({home:root,env:{TOKENFLOW_HOME:data,PATH:bin},fallbackNode:process.execPath});
+    const selected=await ensureBundledCli(payload,process.execPath,{home:root,env:{TOKENFLOW_HOME:data,PATH:bin}});
     assert.equal(selected.source,'installed');assert.equal(selected.version,globalVersion);assert.notEqual(selected.entrypoint,managed.entrypoint);
     await rememberCli(selected,root,env);
     const result=await promisify(execFile)(process.execPath,[path.join(data,'cli-launcher.mjs'),'--version']);

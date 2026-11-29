@@ -74,6 +74,19 @@ export async function findCli(options: { home?: string; env?: NodeJS.ProcessEnv;
   }
   return managed;
 }
+export async function ensureBundledCli(payload: string, runtime: string, options: { home?: string; env?: NodeJS.ProcessEnv; copyRuntime?: boolean } = {}): Promise<CliInstallation> {
+  const home = options.home || os.homedir(), env = options.env || process.env;
+  const selected = await findCli({ home, env, fallbackNode: runtime });
+  const pkg = JSON.parse(await fs.readFile(path.join(payload, "package.json"), "utf8"));
+  if (selected && (env.TOKENFLOW_CLI_PATH || compareVersions(selected.version, pkg.version) >= 0)) return selected;
+  let node = runtime;
+  if (!node) {
+    const found = await findCli({ home, env: { ...env, TOKENFLOW_CLI_PATH: path.join(payload, "dist", "cli.js") } });
+    node = found?.node || "";
+  }
+  if (!node) throw new Error("The installer did not contain its standalone Node runtime");
+  return installCli(payload, node, { home, env, copyRuntime: options.copyRuntime });
+}
 export async function rememberCli(installation: CliInstallation, home = os.homedir(), env = process.env): Promise<void> {
   const data = await collectorHome(home, env); await fs.mkdir(data, { recursive: true });
   const metadata = path.join(data, "cli-installation.json");
