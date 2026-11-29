@@ -542,6 +542,21 @@ describe("local harness compatibility", () => {
     expect(() => decodeProto(Buffer.from([10, 5, 0]))).toThrow("Truncated");
   });
 
+  it("discovers Antigravity ACP usage in T3 provider profiles", async () => {
+    const home = await root(); delete process.env.ANTIGRAVITY_DATA_DIR;
+    const dir = path.join(home, ".t3-showai/userdata/providers/antigravity/profile-hash/antigravity-acp/conversations");
+    await fs.mkdir(dir, { recursive: true });
+    const usage = proto([1, 246], [2, 100], [3, 30], [11, "t3-acp-response"]);
+    const metadata = proto([1, proto([3, 246], [4, usage], [9, proto([4, proto([1, 1786909042])])])]);
+    sqlite(path.join(dir, "session.db"), `CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); INSERT INTO gen_metadata VALUES(1,X'${metadata.toString("hex")}');`);
+    sqlite(path.join(path.dirname(dir), "conversation_summaries.db"), "CREATE TABLE conversation_summaries(id TEXT);");
+    const result = await collectAntigravity(home);
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]).toMatchObject({ agent: "antigravity", model: "gemini-2.5-pro", totalTokens: 130 });
+    expect(result.source.files).toBe(1);
+    expect(result.source.warnings).toBeUndefined();
+  });
+
   it("lets OpenClaw SQLite win over migrated JSONL while keeping separate sessions", async () => {
     const home = await root();
     const file = path.join(home, "agents/main/agent/openclaw-agent.sqlite");

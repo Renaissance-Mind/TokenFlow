@@ -306,6 +306,13 @@ function metadataInput(hex: string, step: boolean, file: string): Metadata | nul
   }
 }
 
+const T3_ANTIGRAVITY_ROOT = ".t3-showai/userdata/providers/antigravity";
+
+function isT3Conversation(root: string, file: string): boolean {
+  const parts = path.relative(root, file).split(path.sep);
+  return parts.length === 4 && !!parts[0] && parts[1] === "antigravity-acp" && parts[2] === "conversations";
+}
+
 export async function planAntigravity(home: string) {
   const roots = sourceRoots("ANTIGRAVITY_DATA_DIR", home, [
     ".gemini/antigravity/conversations",
@@ -314,12 +321,18 @@ export async function planAntigravity(home: string) {
     ".gemini/antigravity-backup/conversations",
     ".gemini/antigravity-acp/conversations",
     ".config/antigravity/conversations",
+    T3_ANTIGRAVITY_ROOT,
   ]);
+  const t3Root = path.join(home, T3_ANTIGRAVITY_ROOT);
   const files = [
     ...new Set(
       (
         await Promise.all(
-          roots.map((root) => storeFiles(root, (file) => file.endsWith(".db"))),
+          roots.map((root) => storeFiles(
+            root,
+            (file) => file.endsWith(".db") && (root !== t3Root || isT3Conversation(t3Root, file)),
+            root === t3Root ? 3 : undefined,
+          )),
         )
       ).flat(),
     ),

@@ -51,8 +51,9 @@ export function sourceRoots(
 export async function storeFiles(
   root: string,
   accept: (file: string) => boolean,
+  maxDepth?: number,
 ): Promise<string[]> {
-  const files = await discoverSourceFiles(root, accept);
+  const files = await discoverSourceFiles(root, accept, maxDepth);
   files.forEach(discoveredFile);
   return files;
 }

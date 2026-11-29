@@ -253,7 +253,7 @@ Environment overrides:
 | `CLINE_DATA_DIR` | Comma-separated Cline data roots; an explicitly empty value disables discovery. |
 | `COPILOT_HOME` | Copilot data root. Defaults to `~/.copilot`. |
 | `COPILOT_OTEL_FILE_EXPORTER_PATH` | Optional existing OTel JSONL file to read; TokenFlow does not enable export. |
-| `ANTIGRAVITY_DATA_DIR` | Antigravity roots or conversation directories, comma-separated. Defaults include Gemini Antigravity CLI/IDE/backup/ACP and `~/.config/antigravity/conversations`. |
+| `ANTIGRAVITY_DATA_DIR` | Antigravity roots or conversation directories, comma-separated. Defaults include Gemini Antigravity CLI/IDE/backup/ACP, T3/ShowAI provider ACP profiles, and `~/.config/antigravity/conversations`. |
 | `QWEN_DATA_DIR` | Qwen data root, or comma-separated roots. Defaults to `~/.qwen`. |
 | `AMP_DATA_DIR` | Amp data root, or comma-separated roots. Defaults to `~/.local/share/amp`. |
 | `CODEBUFF_DATA_DIR` | Codebuff/Manicode data root or `projects` root, comma-separated. Defaults to `~/.config/manicode`, `~/.config/manicode-dev`, and `~/.config/manicode-staging`. |
