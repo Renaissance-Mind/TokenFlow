@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { lock } from "proper-lockfile";
 import { tokenUsageDir, readConfig } from "./config.js";
 import { collectLocalUsage } from "./file-scan.js";
-import { acquireSyncLock, syncLocalUsage } from "./collector.js";
+import { acquireSyncLock, syncLocalUsageWithHeldLock } from "./collector.js";
 import { publishLocalCache } from "./local-cache.js";
 
 // Keep the CLI compatible with Node 20, including releases before AbortSignal.any.
@@ -68,19 +68,26 @@ export async function runBackgroundCollector(options: { signal?: AbortSignal; in
         if (!config?.autoSyncPaused && !await collectorShouldYield()) {
           const unlock = await acquireSyncLock();
           if (unlock) try {
-            const collection = await collectLocalUsage(process.env.TOKENFLOW_SCAN_HOME, undefined, cycle.signal);
-            await publishLocalCache(collection, config);
-          } finally { await unlock(); }
-          if (!controller.signal.aborted && !cycle.signal.aborted && (config?.deviceToken || config?.apiToken)
-            && Date.now() - lastSync >= (options.syncInterval ?? 600_000)) {
-            // A failed upload retries at the sync cadence while local collection continues.
-            lastSync = Date.now();
-            try { await syncLocalUsage({home:process.env.TOKENFLOW_SCAN_HOME,signal:cycle.signal}); uploadError = null; }
-            catch (error) {
-              if (!controller.signal.aborted && !cycle.signal.aborted) uploadError = error instanceof Error ? error.message : String(error);
-              throw error;
+            const home = process.env.TOKENFLOW_SCAN_HOME;
+            const due = (config?.deviceToken || config?.apiToken) && Date.now() - lastSync >= (options.syncInterval ?? 600_000);
+            if (due) {
+              let attemptedAt: number | undefined;
+              try {
+                await syncLocalUsageWithHeldLock({ home, signal: cycle.signal, onPhase(phase) {
+                  if (phase === "pricing") attemptedAt = Date.now();
+                } });
+                uploadError = null;
+              } catch (error) {
+                if (attemptedAt && !cycle.signal.aborted) uploadError = error instanceof Error ? error.message : String(error);
+                throw error;
+              } finally {
+                if (attemptedAt && !cycle.signal.aborted) lastSync = attemptedAt;
+              }
+            } else {
+              const collection = await collectLocalUsage(home, undefined, cycle.signal);
+              await publishLocalCache(collection, config);
             }
-          }
+          } finally { await unlock(); }
         }
         if (uploadError && config?.lastSyncAt && Date.parse(config.lastSyncAt) > lastSync) uploadError = null;
         await status(uploadError);
