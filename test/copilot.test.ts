@@ -14,6 +14,22 @@ const checkpoint = (id: string, timestamp: string, credits: number) => ({ type: 
 const shutdown = (id: string, timestamp: string, credits: number, modelCredits: number) => ({ type: "session.shutdown", id, timestamp, data: { totalNanoAiu: credits * 1e9, modelMetrics: { "test-model": { usage: { inputTokens: 100, outputTokens: 50 }, totalNanoAiu: modelCredits * 1e9 } } } });
 
 describe("Copilot native local sources", () => {
+  it("uses explicit OTel output from replayed spans and prices disclosed reasoning only up to the remaining total", async () => {
+    const r = await home();
+    const span = (id: string, response: string, output?: number, reasoning = 0) => ({
+      type: "span", traceId: id, spanId: id, name: "chat gpt-5.4", endTime: [1767344400, 0],
+      attributes: { "gen_ai.response.model": "gpt-5.4", "gen_ai.conversation.id": "s", "gen_ai.response.id": response,
+        "gen_ai.usage.input_tokens": 100, "gen_ai.usage.total_tokens": 150,
+        "gen_ai.usage.output_tokens": output, "gen_ai.usage.reasoning_tokens": reasoning },
+    });
+    const file = path.join(r, ".copilot/otel/trace.jsonl");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, [span("a", "r1"), span("b", "r1", 50), span("c", "r2", 20, 10)]
+      .map(row => JSON.stringify(row)).join("\n"));
+    const { events } = await collectCopilot(r);
+    expect(events.map(e => [e.outputTokens, e.reasoningOutputTokens, e.extraTotalTokens, e.totalTokens]))
+      .toEqual([[50, 0, 0, 150], [20, 10, 20, 150]]);
+  });
   it("uses existing OTel calls missed by shutdowns, subtracts caches and deduplicates response exports", async () => {
     const r = await home();
     const timestamp = "2026-01-02T10:00:00Z";

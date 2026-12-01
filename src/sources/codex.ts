@@ -205,7 +205,7 @@ export function createCodexJsonlParser(options: ParseOptions, saved?: unknown): 
       }
       // Retain the cumulative baseline while suppressing inherited events so a
       // later total-only row can still be converted to the subagent's delta.
-      if (totalUsage) previousTotal = normalizeUsage(totalUsage);
+      if (totalUsage) previousTotal = readUsage(totalUsage);
       if (suppressInheritedSubagentReplay) return;
       if (!delta || isZero(delta)) return;
 
@@ -354,47 +354,46 @@ function pickDelta(
   totalUsage: Record<string, unknown> | null,
   previousTotal: CumulativeUsage | null,
 ): UsageTotals | null {
-  if (totalUsage && previousTotal && sameUsage(normalizeUsage(totalUsage), previousTotal)) return null;
+  const cumulative = totalUsage && readUsage(totalUsage);
+  if (cumulative && previousTotal && sameUsage(cumulative, previousTotal)) return null;
   if (lastUsage) return normalizeUsage(lastUsage);
-  if (totalUsage && previousTotal) return diffUsage(normalizeUsage(totalUsage), previousTotal);
-  if (totalUsage) return normalizeUsage(totalUsage);
+  if (cumulative && previousTotal) return diffUsage(cumulative, previousTotal);
+  if (cumulative) return boundCacheUsage(cumulative);
   return null;
 }
 
-function normalizeUsage(value: Record<string, unknown>): CumulativeUsage {
+function readUsage(value: Record<string, unknown>): CumulativeUsage {
   const inputTokens = nonNegativeInt(value.input_tokens);
-  const cachedInputTokens = Math.min(
-    inputTokens,
-    nonNegativeInt(value.cached_input_tokens ?? value.cache_read_input_tokens),
-  );
   const outputTokens = nonNegativeInt(value.output_tokens);
-  const reasoningOutputTokens = nonNegativeInt(value.reasoning_output_tokens);
-  const cacheCreationTokens = Math.min(
-    inputTokens - cachedInputTokens,
-    nonNegativeInt(value.cache_write_input_tokens ?? value.cache_creation_tokens ?? value.cache_creation_input_tokens),
-  );
-  const totalTokens = nonNegativeInt(value.total_tokens) || inputTokens + outputTokens;
-
   return {
     inputTokens,
-    cachedInputTokens,
+    cachedInputTokens: nonNegativeInt(value.cached_input_tokens ?? value.cache_read_input_tokens),
     outputTokens,
-    reasoningOutputTokens,
-    cacheCreationTokens,
-    totalTokens,
+    reasoningOutputTokens: nonNegativeInt(value.reasoning_output_tokens),
+    cacheCreationTokens: nonNegativeInt(value.cache_write_input_tokens ?? value.cache_creation_tokens ?? value.cache_creation_input_tokens),
+    totalTokens: nonNegativeInt(value.total_tokens) || inputTokens + outputTokens,
   };
 }
 
+function boundCacheUsage(usage: CumulativeUsage): CumulativeUsage {
+  const cachedInputTokens = Math.min(usage.inputTokens, usage.cachedInputTokens);
+  const cacheCreationTokens = Math.min(usage.inputTokens - cachedInputTokens, usage.cacheCreationTokens);
+  return { ...usage, cachedInputTokens, cacheCreationTokens };
+}
+
+function normalizeUsage(value: Record<string, unknown>): CumulativeUsage {
+  return boundCacheUsage(readUsage(value));
+}
+
 function diffUsage(current: CumulativeUsage, previous: CumulativeUsage): UsageTotals | null {
-  if (current.totalTokens < previous.totalTokens) return current;
-  const delta = {
+  const delta = boundCacheUsage({
     inputTokens: Math.max(0, current.inputTokens - previous.inputTokens),
     cachedInputTokens: Math.max(0, current.cachedInputTokens - previous.cachedInputTokens),
     outputTokens: Math.max(0, current.outputTokens - previous.outputTokens),
     reasoningOutputTokens: Math.max(0, current.reasoningOutputTokens - previous.reasoningOutputTokens),
     cacheCreationTokens: Math.max(0, current.cacheCreationTokens - previous.cacheCreationTokens),
     totalTokens: Math.max(0, current.totalTokens - previous.totalTokens),
-  };
+  });
   return isZero(delta) ? null : delta;
 }
 

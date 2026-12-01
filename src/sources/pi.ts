@@ -1,5 +1,6 @@
 import { readIncrementalJsonl, type CheckpointParser } from "../incremental-jsonl.js";
 import { cachedSource } from "../collection-cache.js";
+import { outputTokensForReplay } from "../token-totals.js";
 import { scanFile } from "../scan-progress.js";
 import path from "node:path";
 
@@ -241,13 +242,13 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
           }, [store.name, home]));
           sessions.set(path.resolve(file), session);
         }
-        const seen = new Set<string>();
+        const seen = new Map<string, number>();
         const key = (event: UsageEvent) =>
           [
             event.timestamp,
             event.model,
             event.inputTokens,
-            event.outputTokens,
+            outputTokensForReplay(event),
             event.cachedInputTokens,
             event.cacheCreationTokens,
             event.totalTokens,
@@ -285,9 +286,12 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
             }
             index = prefix.length;
             const identity = `${event.sessionId}|${key(event)}`;
-            if (!seen.has(identity)) {
-              seen.add(identity);
+            const previous = seen.get(identity);
+            if (previous === undefined) {
+              seen.set(identity, events.length);
               events.push(event);
+            } else if (event.outputTokens > events[previous].outputTokens) {
+              events[previous] = event;
             }
           }
         }

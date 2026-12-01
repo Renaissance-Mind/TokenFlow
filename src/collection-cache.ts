@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { lock } from "proper-lockfile";
 import { tokenUsageDir } from "./config.js";
+import { BUNDLED_PRICING_VERSION } from "./ccusage-pricing-data.js";
 import type { CollectionResult } from "./file-scan.js";
 import { pruneLegacyCollectionResults } from "./legacy-collection-results.js";
 import { physicalSourcePath, restoreSourceIssues, sourceIssueMarker, sourceIssuesSince, type SourceIssue } from "./source-input.js";
@@ -31,11 +32,11 @@ async function readText(file: string): Promise<string | null> {
 }
 async function revision(): Promise<string> {
   const root = path.dirname(fileURLToPath(import.meta.url));
-  const files = ["file-scan", "pricing", "pricing-resolver", "pricing-data", "arrays", "time", "token-totals", "incremental-jsonl", "source-input", "collection-cache"];
+  const files = ["file-scan", "pricing", "pricing-resolver", "pricing-data", "usage-buckets", "arrays", "time", "token-totals", "incremental-jsonl", "source-input", "collection-cache"];
   const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
   const sources = (await fs.readdir(path.join(root, "sources"))).filter(file => file.endsWith(extension)).sort();
   const content = await Promise.all([...files.map(file => path.join(root, file + extension)), ...sources.map(file => path.join(root, "sources", file))].map(readText));
-  return hash(JSON.stringify([3, ...content]));
+  return hash(JSON.stringify([3, BUNDLED_PRICING_VERSION, ...content]));
 }
 export async function fileVersion(file: string): Promise<FileVersion | null> {
   const stat = await fs.stat(physicalSourcePath(file)).catch((error: NodeJS.ErrnoException) => {

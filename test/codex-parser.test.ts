@@ -3,6 +3,19 @@ import { aggregateEvents } from "../src/usage-buckets.js";
 import { parseCodexJsonl } from "../src/sources/codex.js";
 
 describe("Codex JSONL parser", () => {
+  it("bounds cache reads and writes after differencing cumulative snapshots", () => {
+    const rows = [
+      { input_tokens: 100, cached_input_tokens: 100 },
+      { input_tokens: 110, cache_write_input_tokens: 110 },
+      { input_tokens: 10, cached_input_tokens: 10 },
+      { input_tokens: 20, cached_input_tokens: 15 },
+    ].map(usage => JSON.stringify({ type: "event_msg", timestamp: "2026-12-01T00:00:00Z",
+      payload: { type: "token_count", info: { total_token_usage: usage } } }));
+    expect(parseCodexJsonl(rows.join("\n"), { sourcePath: "/rollout.jsonl" })
+      .map(e => [e.inputTokens, e.cachedInputTokens, e.cacheCreationTokens, e.totalTokens]))
+      .toEqual([[100, 100, 0, 100], [10, 0, 10, 10], [10, 5, 0, 10]]);
+  });
+
   it("turns cumulative token_count entries into deduplicated deltas", () => {
     const lines = [
       JSON.stringify({ type: "session_meta", payload: { session_id: "s1", cwd: "/repo" } }),

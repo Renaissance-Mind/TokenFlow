@@ -16,3 +16,9 @@ it("retains published duration rates and zero prices through catalog parsing", (
   expect(calculateCost("codex", { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, cacheCreationTokens: 1000, cacheCreation1hTokens: 1000, totalTokens: 1000 }, pricing).totalUsd).toBe("0.015000");
   expect(resolvePricing("glm-4.7-flash", catalog.profiles)).toMatchObject({ inputUsdPerMillion: "0", outputUsdPerMillion: "0" });
 });
+it("keeps different model versions and custom plans unpriced and accepts price-neutral suffixes", () => {
+  expect(resolvePricing("openai/gpt-5.6-sol-discounted")).toBeNull();
+  expect(resolvePricing("gpt-6.2")).toBeNull();
+  expect(resolvePricing("chat-gpt-5.4")).toBeNull();
+  expect(resolvePricing("host/gpt-5.4-extra-high")?.outputUsdPerMillion).toBe(resolvePricing("gpt-5.4")?.outputUsdPerMillion);
+});

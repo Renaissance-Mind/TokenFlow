@@ -10,7 +10,7 @@ import { parseOpenClawJsonl } from "../src/sources/openclaw.js";
 import { parsePiJsonl } from "../src/sources/pi.js";
 
 describe("ccusage-compatible adapter parsers", () => {
-  it("reads Pi assistant usage JSONL and falls totalTokens back to output", () => {
+  it("keeps Pi total-only usage and its recorded cost without inferring output", () => {
     const events = parsePiJsonl(
       JSON.stringify({
         type: "message",
@@ -31,7 +31,8 @@ describe("ccusage-compatible adapter parsers", () => {
       sessionId: "session-a",
       timestamp: "2026-01-02T00:00:00.000Z",
       bucketStart: "2026-01-02T00:00:00.000Z",
-      outputTokens: 333,
+      outputTokens: 0,
+      extraTotalTokens: 333,
       totalTokens: 333,
       recordedCostUsd: "0.0123",
     });
@@ -247,7 +248,7 @@ describe("ccusage-compatible adapter parsers", () => {
     });
   });
 
-  it("reads Goose accumulated session usage and derives reasoning from total", () => {
+  it("keeps the remainder of Goose accumulated usage in the reported total", () => {
     const event = parseGooseSessionRow(
       {
         id: "session-a",
@@ -271,7 +272,8 @@ describe("ccusage-compatible adapter parsers", () => {
       timestamp: "2026-05-01T01:02:03.000Z",
       inputTokens: 100,
       outputTokens: 50,
-      reasoningOutputTokens: 30,
+      reasoningOutputTokens: 0,
+      extraTotalTokens: 30,
       totalTokens: 180,
     });
   });

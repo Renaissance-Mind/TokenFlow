@@ -30,7 +30,6 @@ export function parseGooseSessionRow(row: GooseSessionRow, sourcePath = "session
     positiveInt(row.accumulated_total_tokens) ||
     positiveInt(row.total_tokens) ||
     inputTokens + outputTokens;
-  const reasoningOutputTokens = Math.max(0, totalTokens - inputTokens - outputTokens);
 
   return makeUsageEvent({
     agent: "goose",
@@ -40,7 +39,6 @@ export function parseGooseSessionRow(row: GooseSessionRow, sourcePath = "session
     timestamp: timestampFromValue(row.created_at),
     inputTokens,
     outputTokens,
-    reasoningOutputTokens,
     totalTokens,
   });
 }

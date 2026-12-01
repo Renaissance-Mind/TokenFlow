@@ -29,9 +29,11 @@ export function parseOpenCodeMessageRow(row: OpenCodeMessageRow, sourcePath = "o
   const cache = objectField(tokens, "cache");
   const cachedInputTokens = intField(cache?.read);
   const cacheCreationTokens = intField(cache?.write);
-  const totalTokens =
-    inputTokens + outputTokens + reasoningOutputTokens + cachedInputTokens + cacheCreationTokens;
-  if (totalTokens === 0 && !((row.aggregate || row.kind === "compaction") && Number(value.cost) > 0)) return null;
+  const totals = applyTotalTokenFallback(
+    { inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, cacheCreationTokens, totalTokens: 0 },
+    intField(tokens.total),
+  );
+  if (totals.totalTokens === 0 && !((row.aggregate || row.kind === "compaction") && Number(value.cost) > 0)) return null;
 
   const timestampMs =
     typeof time?.created === "number" && time.created > 0 ? time.created : typeof row.time_created === "number" ? row.time_created : 0;
@@ -62,7 +64,7 @@ export function parseOpenCodeMessageRow(row: OpenCodeMessageRow, sourcePath = "o
     ...(nativeSession ? { nativeClaudeSessionId: nativeSession } : {}),
     timestamp,
     bucketStart,
-    ...applyTotalTokenFallback({ inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, cacheCreationTokens, totalTokens }, intField(tokens.total)),
+    ...totals,
     ...(Number(value.cost) > 0 ? { recordedCostUsd: optionalDecimalString(value.cost) } : {}),
   };
 }

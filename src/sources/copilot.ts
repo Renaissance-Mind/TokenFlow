@@ -6,7 +6,7 @@ import { scanFile, discoveredFile, scannedBytes } from "../scan-progress.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord, makeUsageEvent, recordField, stringField } from "./ccusage-common.js";
-import { nonNegativeInt } from "../token-totals.js";
+import { nonNegativeInt, outputTokensForReplay } from "../token-totals.js";
 import { storeFiles } from "./store-io.js";
 import type { UsageEvent } from "../types.js";
 import { toUtcHalfHourStart } from "../time.js";
@@ -182,31 +182,48 @@ function otelRows(files: OtelFile[]): Entry[] {
       totalTokens: nonNegativeInt(a["gen_ai.usage.total_tokens"]) || nonNegativeInt(a["gen_ai.usage.total.token_count"]) });
     if (!event) return;
     const response = stringField(a, "gen_ai.response.id") || undefined;
+    const reasoning = nonNegativeInt(a["gen_ai.usage.reasoning.output_tokens"]) || nonNegativeInt(a["gen_ai.usage.reasoning_tokens"]);
+    const remainder = event.extraTotalTokens || 0;
+    event.reasoningOutputTokens = Math.min(reasoning, remainder);
+    event.extraTotalTokens = remainder - event.reasoningOutputTokens;
     const spanId = stringField(row, "spanId") || stringField(recordField(row, "spanContext"), "spanId");
     const key = m.trace && spanId ? JSON.stringify([rank === 1 ? "log" : "span", m.trace, spanId]) : JSON.stringify([rank, session, timestamp, file, index]);
     entries.push({ event, key, requests: 1, credits: null, rank, trace: m.trace, response, serviceRequest: stringField(a, "github.copilot.service_request_id") || undefined,
-      reasoning: nonNegativeInt(a["gen_ai.usage.reasoning.output_tokens"]) || nonNegativeInt(a["gen_ai.usage.reasoning_tokens"]) });
+      reasoning });
   });
   return entries;
 }
 
 function unique<T extends { key: string }>(rows: T[]): T[] { return [...new Map(rows.map(row => [row.key, row])).values()]; }
+function preferExplicitOutput(earlier: Entry, copy: Entry): void {
+  if (copy.event.outputTokens > earlier.event.outputTokens && copy.event.totalTokens === earlier.event.totalTokens
+    && outputTokensForReplay(copy.event) === outputTokensForReplay(earlier.event)) {
+    earlier.event = { ...copy.event, timestamp: earlier.event.timestamp, bucketStart: earlier.event.bucketStart };
+  }
+}
 function reconcile(native: Entry[], otel: Entry[], credits: Credit[], records: Entry[]): UsageEvent[] {
   const exportedCalls = new Map<string, Entry>();
   for (const call of otel.sort((a, b) => time(a.event) - time(b.event))) {
     const earlier = exportedCalls.get(call.key);
     if (earlier) {
+      preferExplicitOutput(earlier, call);
       earlier.serviceRequest ??= call.serviceRequest;
       earlier.response ??= call.response;
     } else exportedCalls.set(call.key, call);
   }
   const calls = [...exportedCalls.values()];
-  const seenChat = new Set<string>();
+  const seenChat = new Map<string, Entry>();
   const retained = calls.filter(call => {
     if (call.rank === 0 && call.response) {
       const e = call.event;
-      const key = JSON.stringify([call.response, call.serviceRequest, e.model, e.inputTokens, e.cachedInputTokens, e.cacheCreationTokens, e.outputTokens, call.reasoning, e.extraTotalTokens]);
-      if (seenChat.has(key)) return false; seenChat.add(key);
+      const key = JSON.stringify([call.response, call.serviceRequest, e.model, e.inputTokens, e.cachedInputTokens, e.cacheCreationTokens,
+        outputTokensForReplay(e), call.reasoning, e.totalTokens]);
+      const earlier = seenChat.get(key);
+      if (earlier) {
+        preferExplicitOutput(earlier, call);
+        return false;
+      }
+      seenChat.set(key, call);
     }
     return !calls.some(other => other.rank! < call.rank! && ((call.trace && other.trace === call.trace) || (call.response && other.response === call.response)));
   });

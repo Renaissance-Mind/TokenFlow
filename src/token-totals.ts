@@ -12,34 +12,22 @@ export function totalUsageTokens(totals: UsageTotals): number {
 }
 
 export function applyTotalTokenFallback(totals: UsageTotals, totalTokens: number): UsageTotals {
-  if (totalTokens <= 0) {
-    return {
-      ...totals,
-      extraTotalTokens: totals.extraTotalTokens || 0,
-      totalTokens: totalUsageTokens(totals),
-    };
-  }
-
   const knownTokens = totalUsageTokens(totals);
   const missingTokens = Math.max(0, totalTokens - knownTokens);
-  if (missingTokens === 0) return { ...totals, extraTotalTokens: totals.extraTotalTokens || 0, totalTokens };
-  if (totals.outputTokens === 0) {
-    return {
-      ...totals,
-      outputTokens: missingTokens,
-      extraTotalTokens: totals.extraTotalTokens || 0,
-      totalTokens,
-    };
-  }
   return {
     ...totals,
     extraTotalTokens: (totals.extraTotalTokens || 0) + missingTokens,
-    totalTokens,
+    totalTokens: knownTokens + missingTokens,
   };
 }
 
 export function isZeroUsage(totals: UsageTotals): boolean {
   return totalUsageTokens(totals) === 0;
+}
+
+// An incomplete copy can still identify the same request as a copy with explicit output.
+export function outputTokensForReplay(totals: UsageTotals): number {
+  return totals.outputTokens || (totals.extraTotalTokens || 0) + totals.reasoningOutputTokens;
 }
 
 export function nonNegativeInt(value: unknown): number {

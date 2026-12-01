@@ -27,6 +27,7 @@ import { parseGooseSessionRow, type GooseSessionRow } from "./sources/goose.js";
 import { parseHermesSessionRow, type HermesSessionRow } from "./sources/hermes.js";
 import { parseKiloMessageRow, type KiloMessageRow } from "./sources/kilo.js";
 import { createKimiWireJsonlParser } from "./sources/kimi.js";
+import { outputTokensForReplay } from "./token-totals.js";
 import { parseOpenCodeMessageRow, type OpenCodeMessageRow } from "./sources/opencode.js";
 import { createOpenClawJsonlParser, planOpenClawDatabases, mergeOpenClawStores } from "./sources/openclaw.js";
 import { planPiStores } from "./sources/pi.js";
@@ -901,11 +902,13 @@ function dedupeTranscriptEvents(events: UsageEvent[]): UsageEvent[] {
   const kept: UsageEvent[] = [];
   for (const event of events) {
     if (!["kimi", "qwen", "gemini", "claude"].includes(event.agent)) { kept.push(event); continue; }
+    const output = event.agent === "kimi" ? outputTokensForReplay(event) : event.outputTokens;
     const key = event.messageId ? `${event.agent}|${event.agent === "claude" ? "" : event.sessionId}|${event.messageId}`
-      : [event.agent,event.sessionId,event.timestamp,event.model,event.inputTokens,event.outputTokens,event.cachedInputTokens,event.cacheCreationTokens,event.reasoningOutputTokens,event.totalTokens].join("|");
+      : [event.agent,event.sessionId,event.timestamp,event.model,event.inputTokens,output,event.cachedInputTokens,event.cacheCreationTokens,event.reasoningOutputTokens,event.totalTokens].join("|");
     const previous = seen.get(key);
     if (previous !== undefined) {
       if (event.agent === "claude") kept[previous] = mergeClaudeUsageCopies(kept[previous], event);
+      else if (event.agent === "kimi" && event.outputTokens > kept[previous].outputTokens) kept[previous] = event;
       continue;
     }
     seen.set(key, kept.length); kept.push(event);

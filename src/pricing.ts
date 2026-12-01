@@ -12,13 +12,11 @@ export function calculateCost(
   pricing: PricingRate,
   multiplier = "1",
 ): CostBreakdown {
-  const inputIncludesCacheUsage = agent === "codex" || agent === "gemini";
   const cacheCreationInputTokens = cacheCreationContextTokenTotal(totals);
-  const billableInputTokens = inputIncludesCacheUsage
+  const billableInputTokens = inputIncludesCacheUsage(agent)
     ? Math.max(0, totals.inputTokens - totals.cachedInputTokens - cacheCreationInputTokens)
     : totals.inputTokens;
-  const billableOutputTokens =
-    totals.outputTokens + totals.reasoningOutputTokens + (agent === "qwen" ? 0 : totals.extraTotalTokens || 0);
+  const billableOutputTokens = pricedOutputTokens(agent, totals.outputTokens, totals.reasoningOutputTokens);
 
   const longContext = pricing.longContextThresholdTokens
     ? longContextTotals(agent, totals, pricing.longContextThresholdTokens)
@@ -96,19 +94,13 @@ function longContextTotals(
     totals.longContextInputTokens !== undefined ||
     totals.longContextOutputTokens !== undefined ||
     totals.longContextCacheCreationTokens !== undefined;
-  const cacheCreationContextTokens = cacheCreationContextTokenTotal(totals);
-  const inputContextTokens =
-    agent === "codex" || agent === "gemini" ? totals.inputTokens : totals.inputTokens + totals.cachedInputTokens;
-  const contextTokens =
-    inputContextTokens +
-    cacheCreationContextTokens;
-  const wholeRequestLong = !tracked && contextTokens > threshold;
+  const wholeRequestLong = !tracked && pricingContextTokens(agent, totals) > threshold;
   const inputTokens = clampTokens(
     tracked ? totals.longContextInputTokens || 0 : wholeRequestLong ? totals.inputTokens : 0,
     totals.inputTokens,
   );
   const maxLongContextCachedInputTokens =
-    agent === "codex" || agent === "gemini" ? inputTokens : totals.cachedInputTokens;
+    inputIncludesCacheUsage(agent) ? inputTokens : totals.cachedInputTokens;
   const cachedInputTokens = Math.min(
     clampTokens(
       tracked ? totals.longContextCachedInputTokens || 0 : wholeRequestLong ? totals.cachedInputTokens : 0,
@@ -127,10 +119,6 @@ function longContextTotals(
         ? totals.reasoningOutputTokens
         : 0,
     totals.reasoningOutputTokens,
-  );
-  const extraTotalTokens = clampTokens(
-    tracked ? totals.longContextExtraTotalTokens || 0 : wholeRequestLong ? totals.extraTotalTokens || 0 : 0,
-    totals.extraTotalTokens || 0,
   );
   const cacheCreationTokens = clampTokens(
     tracked
@@ -164,7 +152,7 @@ function longContextTotals(
       ? Math.max(0, inputTokens - cachedInputTokens - longCacheCreationInputTokens)
       : inputTokens,
     cachedInputTokens,
-    billableOutputTokens: outputTokens + reasoningOutputTokens + (agent === "qwen" ? 0 : extraTotalTokens),
+    billableOutputTokens: pricedOutputTokens(agent, outputTokens, reasoningOutputTokens),
     cacheCreationTokens,
     cacheCreation5mTokens,
     cacheCreation1hTokens,
@@ -173,6 +161,17 @@ function longContextTotals(
 
 function inputIncludesCacheUsage(agent: AgentSource): boolean {
   return agent === "codex" || agent === "gemini";
+}
+
+export function pricingContextTokens(agent: AgentSource, totals: UsageTotals): number {
+  return inputIncludesCacheUsage(agent)
+    ? totals.inputTokens
+    : totals.inputTokens + totals.cachedInputTokens + cacheCreationContextTokenTotal(totals);
+}
+
+function pricedOutputTokens(agent: AgentSource, output: number, reasoning: number): number {
+  // Codex includes reasoning in output. Older Goose collectors labeled an unexplained remainder as reasoning.
+  return agent === "codex" || agent === "goose" ? output : output + reasoning;
 }
 
 function cacheCreationContextTokenTotal(totals: UsageTotals): number {
@@ -240,6 +239,7 @@ function cacheCreationLongContextCostMicroUsd(
   );
 }
 
+const bundledResolutions = new Map<string, PricingProfile | null>();
 const combinedProfiles = new WeakMap<PricingProfile[], PricingProfile[]>();
 const pricingAliases = [["gpt-reserve", "gpt-5.6-luna"], ["gpt-5.6", "gpt-5.6-sol"], ["gpt-5.3-spark", "gpt-5.3-codex-spark"]] as const;
 function profilesFor(extra: PricingProfile[]): PricingProfile[] {
@@ -253,8 +253,15 @@ function profilesFor(extra: PricingProfile[]): PricingProfile[] {
   return combined;
 }
 export function resolvePricing(model: string, extraProfiles: PricingProfile[] = []): PricingProfile | null {
-  if (!extraProfiles.some(profile => profile.pricingSource)) return resolveLegacyPricing(model, extraProfiles);
-  return resolveCatalogPricing(resolveConfiguredModelAlias(model), profilesFor(extraProfiles), pricingAliases);
+  const name = resolveConfiguredModelAlias(model);
+  const candidates = name === model ? model : [model, name];
+  if (extraProfiles.length && !extraProfiles.some(profile => profile.pricingSource)) return resolveLegacyPricing(model, extraProfiles);
+  if (extraProfiles.length) return resolveCatalogPricing(candidates, profilesFor(extraProfiles), pricingAliases);
+  const key = name === model ? model : JSON.stringify(candidates);
+  if (!bundledResolutions.has(key)) {
+    bundledResolutions.set(key, resolveCatalogPricing(candidates, BUILTIN_PRICING, pricingAliases));
+  }
+  return bundledResolutions.get(key) ?? null;
 }
 function resolveLegacyPricing(model: string, extraProfiles: PricingProfile[] = []): PricingProfile | null {
   const candidates = pricingCandidates(model);
@@ -275,10 +282,7 @@ function resolveLegacyPricing(model: string, extraProfiles: PricingProfile[] = [
 
 export function resolvePricingAt(model: string, timestamp: string, extraProfiles: PricingProfile[] = []): PricingProfile | null {
   const pricing = resolvePricing(model, extraProfiles);
-  const vendor = pricing?.vendorModel;
-  const sameIdentity = vendor && (model.replace(/[.@]/g, "-") === vendor.replace(/[.@]/g, "-") || model.replace(/[.@]/g, "-") === pricing.modelId.replace(/[.@]/g, "-"));
-  const schedule = deepseekV4PricingSchedule(sameIdentity ? vendor : model, timestamp);
-  return pricing && schedule ? { ...pricing, ...schedule } : pricing;
+  return pricing ? applyDatedPricing(pricing, model, timestamp) : null;
 }
 
 export function normalizeModelForPricing(model: string): string {
@@ -409,15 +413,21 @@ function builtinPricingAlias(model: string): string | null {
   return null;
 }
 
-function deepseekV4PricingSchedule(model: string, timestamp: string): Partial<PricingRate> | null {
+function applyDatedPricing(pricing: PricingProfile, model: string, timestamp: string): PricingProfile {
+  const time = Date.parse(timestamp);
+  if (!Number.isFinite(time)) return pricing;
+  const schedule = deepseekV4PricingSchedule(model, time) ?? geminiPricingSchedule(model, time, pricing);
+  return schedule ? { ...pricing, ...schedule } : pricing;
+}
+
+function deepseekV4PricingSchedule(model: string, millis: number): Partial<PricingRate> | null {
   const identity = directDeepseekV4PricingIdentity(model);
   if (!identity) return null;
-  const millis = Date.parse(timestamp);
-  if (!Number.isFinite(millis)) return null;
 
-  const rates = DEEPSEEK_V4_SCHEDULES[identity];
+  const active = identity === "deepseek-v4-flash" && millis >= DEEPSEEK_FLASH_CUTOFF_MS ? "deepseek-flash" : identity;
+  const rates = DEEPSEEK_V4_SCHEDULES[active];
   const selected =
-    millis < DEEPSEEK_V4_PRICING_CUTOFF_MS
+    millis < rates.cutoff
       ? rates.old
       : deepseekV4Peak(new Date(millis))
         ? rates.peak
@@ -427,19 +437,72 @@ function deepseekV4PricingSchedule(model: string, timestamp: string): Partial<Pr
     outputUsdPerMillion: selected.output,
     cacheReadUsdPerMillion: selected.cacheRead,
     cacheCreationUsdPerMillion: selected.cacheCreation,
+    cacheCreation1hUsdPerMillion: selected.cacheCreation,
     inputAbove200kUsdPerMillion: selected.input,
     outputAbove200kUsdPerMillion: selected.output,
     cacheReadAbove200kUsdPerMillion: selected.cacheRead,
     cacheCreationAbove200kUsdPerMillion: selected.cacheCreation,
+    cacheCreation1hAbove200kUsdPerMillion: selected.cacheCreation,
   };
 }
 
 function directDeepseekV4PricingIdentity(model: string): DeepseekV4ModelId | null {
-  if (isProviderQualifiedModel(model)) return null;
-  const resolved = cleanAndResolveConfiguredAlias(model);
+  const direct = cleanProviderModelId(model).replace(/^deepseek(?:-official|-account)?\//, "");
+  if (isProviderQualifiedModel(direct)) return null;
+  const resolved = cleanAndResolveConfiguredAlias(direct).replace(/(?:-|:)thinking$/, "");
   const normalized = separatorNormalizedPricingKey(resolved);
-  if (normalized === "deepseek-v4-flash" || normalized === "deepseek-v4-pro") return normalized;
+  if (normalized === "deepseek-v4-flash-vision-exp") return "deepseek-v4-flash";
+  if (normalized === "deepseek-flash" || normalized === "deepseek-v4-flash" || normalized === "deepseek-v4-pro") return normalized;
   return null;
+}
+
+function geminiPricingSchedule(model: string, time: number, pricing: PricingProfile): Partial<PricingRate> | null {
+  const identity = geminiVendorIdentity(model).replace(/(?:-|:)thinking$/, "");
+  if (identity !== geminiVendorIdentity(pricing.vendorModel || pricing.modelId)) return null;
+  const current = time < GEMINI_JANUARY_2027;
+  const flash = current ? geminiRates("0.75", "3.75", "0.075") : geminiRates("1.5", "7.5", "0.15");
+  if (identity === "gemini-2-5-pro" && time < GEMINI_DECEMBER_2026) {
+    return {
+      ...geminiRates("1.25", "10", "0.125"),
+      longContextThresholdTokens: 200_000,
+      inputAbove200kUsdPerMillion: "2.5",
+      outputAbove200kUsdPerMillion: "15",
+      cacheReadAbove200kUsdPerMillion: "0.25",
+      cacheCreationAbove200kUsdPerMillion: "2.5",
+      cacheCreation1hAbove200kUsdPerMillion: "2.5",
+    };
+  }
+  if (identity === "gemini-2-5-pro" || /^gemini-3-[678]-flash$/.test(identity)) return flash;
+  if (identity === "gemini-2-5-flash") return geminiRates("0.3", "2.5", "0.03");
+  if (identity === "gemini-4-argon" || identity === "gemini-4-carbon") {
+    return time < GEMINI_DECEMBER_2026 ? geminiRates("2", "10", "0.1") : geminiRates("4", "20", "0.2");
+  }
+  if (identity === "gemini-3-8-flash-tts") return current ? geminiRates("0.5", "9", "0.05") : geminiRates("1", "18", "0.1");
+  if (identity === "gemini-3-8-flash-lite-tts") return current ? geminiRates("0.5", "6", "0.05") : geminiRates("1", "12", "0.1");
+  if (/^gemini-robotics-er-2-(?:streaming-)?preview$/.test(identity)) {
+    return current ? geminiRates("1", "5", "0.1") : geminiRates("2", "10", "0.2");
+  }
+  return null;
+}
+
+function geminiVendorIdentity(model: string): string {
+  return separatorNormalizedPricingKey(model.trim().replace(/^(?:google|gemini)\//i, ""));
+}
+
+function geminiRates(input: string, output: string, cacheRead: string): Partial<PricingRate> {
+  return {
+    inputUsdPerMillion: input,
+    outputUsdPerMillion: output,
+    cacheReadUsdPerMillion: cacheRead,
+    cacheCreationUsdPerMillion: input,
+    cacheCreation1hUsdPerMillion: input,
+    longContextThresholdTokens: undefined,
+    inputAbove200kUsdPerMillion: undefined,
+    outputAbove200kUsdPerMillion: undefined,
+    cacheReadAbove200kUsdPerMillion: undefined,
+    cacheCreationAbove200kUsdPerMillion: undefined,
+    cacheCreation1hAbove200kUsdPerMillion: undefined,
+  };
 }
 
 function isProviderQualifiedModel(model: string): boolean {
@@ -625,7 +688,7 @@ const NON_ANTHROPIC_CLAUDE_WRAPPER_PREFIXES = [
   "stepfun",
 ];
 
-type DeepseekV4ModelId = "deepseek-v4-flash" | "deepseek-v4-pro";
+type DeepseekV4ModelId = "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-pro";
 
 interface DeepseekV4Rates {
   input: string;
@@ -635,17 +698,28 @@ interface DeepseekV4Rates {
 }
 
 const DEEPSEEK_V4_PRICING_CUTOFF_MS = Date.UTC(2026, 7, 16, 16, 0, 0);
+const DEEPSEEK_FLASH_CUTOFF_MS = Date.UTC(2026, 8, 10, 4, 0, 0);
+const GEMINI_DECEMBER_2026 = Date.UTC(2026, 11, 1);
+const GEMINI_JANUARY_2027 = Date.UTC(2027, 0, 1);
 
 const DEEPSEEK_V4_SCHEDULES: Record<
   DeepseekV4ModelId,
-  { old: DeepseekV4Rates; offPeak: DeepseekV4Rates; peak: DeepseekV4Rates }
+  { cutoff: number; old: DeepseekV4Rates; offPeak: DeepseekV4Rates; peak: DeepseekV4Rates }
 > = {
+  "deepseek-flash": {
+    cutoff: DEEPSEEK_FLASH_CUTOFF_MS,
+    old: { input: "0.3", output: "1.2", cacheRead: "0.006", cacheCreation: "0.3" },
+    offPeak: { input: "0.15", output: "0.6", cacheRead: "0.003", cacheCreation: "0.15" },
+    peak: { input: "0.3", output: "1.2", cacheRead: "0.006", cacheCreation: "0.3" },
+  },
   "deepseek-v4-flash": {
+    cutoff: DEEPSEEK_V4_PRICING_CUTOFF_MS,
     old: { input: "0.14", output: "0.28", cacheRead: "0.0028", cacheCreation: "0.14" },
     offPeak: { input: "0.22", output: "0.66", cacheRead: "0.007", cacheCreation: "0.22" },
     peak: { input: "0.44", output: "1.32", cacheRead: "0.014", cacheCreation: "0.44" },
   },
   "deepseek-v4-pro": {
+    cutoff: DEEPSEEK_V4_PRICING_CUTOFF_MS,
     old: { input: "0.435", output: "0.87", cacheRead: "0.003625", cacheCreation: "0.435" },
     offPeak: { input: "0.66", output: "1.98", cacheRead: "0.022", cacheCreation: "0.66" },
     peak: { input: "1.32", output: "3.96", cacheRead: "0.044", cacheCreation: "1.32" },

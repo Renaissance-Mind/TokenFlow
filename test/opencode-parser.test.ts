@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { parseOpenCodeMessageRow } from "../src/sources/opencode.js";
 
 describe("OpenCode usage parser", () => {
+  it.each([
+    [{ total: 400 }, 0, 400, 400],
+    [{ input: 25, output: 10, reasoning: 2, total: 50 }, 10, 13, 50],
+    [{ input: 25, output: 10, reasoning: 2, total: 30 }, 10, 0, 37],
+  ] as const)("retains reported totals and explicit components for %o", (tokens, output, remainder, total) => {
+    const event = parseOpenCodeMessageRow({
+      id: "msg", session_id: "s", time_created: 1780974000000,
+      data: JSON.stringify({ role: "assistant", providerID: "openai", modelID: "gpt-5", tokens }),
+    });
+    expect(event).toMatchObject({ outputTokens: output, extraTotalTokens: remainder, totalTokens: total });
+  });
+
   it("extracts completed assistant token usage from an OpenCode message row", () => {
     const event = parseOpenCodeMessageRow({
       id: "msg_1",

@@ -1,4 +1,4 @@
-import { calculateCost, resolvePricing, resolvePricingAt } from "./pricing.js";
+import { calculateCost, pricingContextTokens, resolvePricingAt } from "./pricing.js";
 import type { CostBreakdown, PricingProfile, UsageBucket, UsageEvent, UsageTotals } from "./types.js";
 
 const ZERO_COST: CostBreakdown = {
@@ -11,9 +11,7 @@ const ZERO_COST: CostBreakdown = {
 
 export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingProfile[] = []): UsageBucket[] {
   const buckets = new Map<string, UsageBucket>();
-  // A catalog is fixed for this aggregation; avoid rebuilding its model index
-  // for every historical event while still observing the next catalog refresh.
-  const modelPricing = new Map<string, PricingProfile | null>();
+  const bucketPricing = new Map<string, PricingProfile | null>();
 
   for (const event of events) {
     const bucketStart = event.bucketStart;
@@ -66,9 +64,12 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
 
     bucket.serviceTier = separateTier || "standard";
     const pricingModel = event.pricingModel || event.model;
-    const lookup = event.agent === "cline" ? `cline|${event.model}|${pricingModel}` : pricingModel;
-    if (!modelPricing.has(lookup)) modelPricing.set(lookup, (event.agent === "cline" ? resolvePricing(event.model, pricingProfiles) : null) || resolvePricing(pricingModel, pricingProfiles));
-    const eventPricing = modelPricing.get(lookup)!;
+    let eventPricing = bucketPricing.get(key);
+    if (eventPricing === undefined) {
+      eventPricing = (event.agent === "cline" ? resolvePricingAt(event.model, bucketStart, pricingProfiles) : null)
+        || resolvePricingAt(pricingModel, bucketStart, pricingProfiles);
+      bucketPricing.set(key, eventPricing);
+    }
     addTotals(bucket, event);
     addLongContextTotals(bucket, event, eventPricing);
     addFastTotals(bucket, event, eventPricing);
@@ -86,8 +87,8 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
 
   // Price the final totals once per bucket. Repricing on every event makes a
   // large local history block the collector and its lock heartbeat for minutes.
-  for (const bucket of buckets.values()) {
-    const pricing = calculateBucketCost(bucket, pricingProfiles);
+  for (const [key, bucket] of buckets) {
+    const pricing = calculateBucketCost(bucket, bucketPricing.get(key) ?? null);
     bucket.cost = pricing.cost;
     bucket.pricingStatus = pricing.status;
   }
@@ -99,19 +100,17 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
 
 function calculateBucketCost(
   bucket: UsageBucket,
-  pricingProfiles: PricingProfile[],
+  pricing: PricingProfile | null,
 ): { cost: CostBreakdown; status: "priced" | "unpriced" } {
   if (bucket.recordedCostUsd !== undefined) {
     const remainder = { ...bucket, recordedCostUsd: undefined, recordedUsage: undefined };
     if (bucket.recordedUsage) for (const [key, value] of Object.entries(bucket.recordedUsage)) {
       if (key.endsWith("Tokens") && typeof value === "number") (remainder as unknown as Record<string, unknown>)[key] = Math.max(0, Number((bucket as unknown as Record<string, unknown>)[key] || 0) - value);
     }
-    const unrecorded = bucket.recordedUsage && remainder.totalTokens > 0 ? calculateBucketCost(remainder, pricingProfiles)
+    const unrecorded = bucket.recordedUsage && remainder.totalTokens > 0 ? calculateBucketCost(remainder, pricing)
       : { cost: ZERO_COST, status: "priced" as const };
     return { cost: { ...unrecorded.cost, totalUsd: addUsdStrings(bucket.recordedCostUsd, unrecorded.cost.totalUsd)! }, status: unrecorded.status };
   }
-  const pricing = (bucket.agent === "cline" ? resolvePricingAt(bucket.model, bucket.bucketStart, pricingProfiles) : null)
-    || resolvePricingAt(bucket.pricingModel || bucket.model, bucket.bucketStart, pricingProfiles);
   if (!pricing) return { cost: ZERO_COST, status: "unpriced" };
   return { cost: calculateBucketTokenCost(bucket, pricing), status: "priced" };
 }
@@ -123,8 +122,9 @@ function calculateBucketTokenCost(bucket: UsageBucket, pricing: PricingProfile):
     ...pricing, cacheCreationUsdPerMillion: pricing.inputUsdPerMillion,
     cacheCreationAbove200kUsdPerMillion: pricing.inputAbove200kUsdPerMillion,
   };
-  const hasFast = (bucket.fastInputTokens || 0) + (bucket.fastOutputTokens || 0) + (bucket.fastCacheCreationTokens || 0) > 0;
-  const multiplier = bucket.costMultiplier || (hasFast ? pricing.fastMultiplier : undefined);
+  const hasFast = (bucket.fastInputTokens || 0) + (bucket.fastCachedInputTokens || 0) + (bucket.fastOutputTokens || 0)
+    + (bucket.fastReasoningOutputTokens || 0) + (bucket.fastCacheCreationTokens || 0) > 0;
+  const multiplier = (hasFast ? pricing.fastMultiplier : undefined) || bucket.costMultiplier;
   if (!multiplier || !hasFast) {
     return calculateCost(bucket.agent, bucket, pricing, bucket.costMultiplier || "1");
   }
@@ -174,7 +174,7 @@ function addLongContextTotals(
   pricing: PricingProfile | null,
 ): void {
   if (event.longContextInputTokens !== undefined) return;
-  if (!pricing?.longContextThresholdTokens || eventContextTokens(event) <= pricing.longContextThresholdTokens) return;
+  if (!pricing?.longContextThresholdTokens || pricingContextTokens(event.agent, event) <= pricing.longContextThresholdTokens) return;
 
   target.longContextInputTokens = (target.longContextInputTokens || 0) + event.inputTokens;
   target.longContextCachedInputTokens = (target.longContextCachedInputTokens || 0) + event.cachedInputTokens;
@@ -226,7 +226,7 @@ function addFastTotals(
     return;
   }
 
-  if (!pricing?.longContextThresholdTokens || eventContextTokens(event) <= pricing.longContextThresholdTokens) return;
+  if (!pricing?.longContextThresholdTokens || pricingContextTokens(event.agent, event) <= pricing.longContextThresholdTokens) return;
 
   target.fastLongContextInputTokens = (target.fastLongContextInputTokens || 0) + event.inputTokens;
   target.fastLongContextCachedInputTokens =
@@ -242,21 +242,6 @@ function addFastTotals(
     (target.fastLongContextCacheCreation1hTokens || 0) + (event.cacheCreation1hTokens || 0);
   target.fastLongContextExtraTotalTokens =
     (target.fastLongContextExtraTotalTokens || 0) + (event.extraTotalTokens || 0);
-}
-
-function eventContextTokens(event: UsageEvent): number {
-  const cacheCreationContextTokens =
-    event.cacheCreation5mTokens || event.cacheCreation1hTokens
-      ? (event.cacheCreation5mTokens || 0) + (event.cacheCreation1hTokens || 0)
-      : event.cacheCreationTokens;
-  const inputContextTokens =
-    event.agent === "codex" || event.agent === "gemini"
-      ? event.inputTokens
-      : event.inputTokens + event.cachedInputTokens;
-  return (
-    inputContextTokens +
-    cacheCreationContextTokens
-  );
 }
 
 function fastTotalsFromBucket(bucket: UsageBucket): UsageTotals {

@@ -2,6 +2,22 @@ import { describe, expect, it } from "vitest";
 import { aggregateEvents } from "../src/usage-buckets.js";
 
 describe("usage buckets", () => {
+  it("uses inclusive Codex input at the context boundary and prices reasoning once at each speed", () => {
+    const event = {
+      agent: "codex" as const, model: "gpt-6.1-sol", sessionId: "s", sourcePath: "/rollout.jsonl",
+      timestamp: "2026-12-01T00:00:00Z", bucketStart: "2026-12-01T00:00:00.000Z",
+      inputTokens: 272_000, cachedInputTokens: 40_000, cacheCreationTokens: 20_000,
+      outputTokens: 1_000, reasoningOutputTokens: 700, totalTokens: 273_000,
+    };
+    const [bucket] = aggregateEvents([event, {
+      ...event, inputTokens: 272_001, totalTokens: 273_001, serviceTier: "fast",
+    }]);
+    expect(bucket.longContextInputTokens).toBe(272_001);
+    expect(bucket.fastLongContextInputTokens).toBe(272_001);
+    expect(bucket.cost.outputUsd).toBe("0.040000");
+    expect(bucket.totalTokens).toBe(546_001);
+  });
+
   it("uses refreshed catalog rates and context thresholds on each aggregation", () => {
     const event = {
       agent: "codex" as const, model: "catalog-refresh-test", sessionId: "s", sourcePath: "/a.jsonl",
@@ -23,6 +39,18 @@ describe("usage buckets", () => {
     expect(refreshed.longContextInputTokens).toBe(0);
     expect(refreshed.cost.totalUsd).toBe("0.016800");
   });
+
+  it("uses the Gemini rate and long-context threshold in effect on the request date", () => {
+    const dates = ["2026-11-30T23:30:00.000Z", "2026-12-01T00:00:00.000Z"];
+    const buckets = aggregateEvents(dates.map(timestamp => ({
+      agent: "gemini" as const, model: "gemini-2.5-pro", sessionId: "s", sourcePath: "/session.jsonl",
+      timestamp, bucketStart: timestamp, inputTokens: 300_000, cachedInputTokens: 0, cacheCreationTokens: 0,
+      outputTokens: 1_000, reasoningOutputTokens: 100, totalTokens: 301_100,
+    })));
+    expect(buckets.map(b => [b.longContextInputTokens, b.cost.totalUsd])).toEqual([
+      [300_000, "0.766500"], [0, "0.229125"],
+    ]);
+  });
   it("aggregates by half-hour bucket, agent, and model with cached input priced separately", () => {
     const buckets = aggregateEvents(
       [
@@ -38,7 +66,7 @@ describe("usage buckets", () => {
         outputTokens: 10,
         reasoningOutputTokens: 0,
         cacheCreationTokens: 0,
-        totalTokens: 130,
+        totalTokens: 110,
       },
       {
         agent: "codex",
@@ -52,7 +80,7 @@ describe("usage buckets", () => {
         outputTokens: 20,
         reasoningOutputTokens: 5,
         cacheCreationTokens: 0,
-        totalTokens: 85,
+        totalTokens: 70,
       },
       {
         agent: "codex",
@@ -90,12 +118,12 @@ describe("usage buckets", () => {
       cachedInputTokens: 30,
       outputTokens: 30,
       reasoningOutputTokens: 5,
-      totalTokens: 215,
+      totalTokens: 180,
       cost: {
         inputUsd: "0.000120",
-        outputUsd: "0.000070",
+        outputUsd: "0.000060",
         cacheReadUsd: "0.000015",
-        totalUsd: "0.000205",
+        totalUsd: "0.000195",
       },
     });
     expect(buckets[0].pricingStatus).toBe("priced");

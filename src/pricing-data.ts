@@ -702,7 +702,7 @@ const BASE_BUILTIN_PRICING: PricingProfile[] = [
   p("databricks/databricks-gpt-5-4-nano", "GPT-5.4 Nano (Databricks)", "0.19999", "1.24999", "0.019999", "0.2499875"),
 ];
 
-export const BUILTIN_PRICING: PricingProfile[] = [
-  ...BASE_BUILTIN_PRICING,
-  ...CCUSAGE_SNAPSHOT_PRICING,
-];
+// Worker catalogs already include the supplemental rows. Older snapshots contain upstream rows only.
+export const BUILTIN_PRICING = CCUSAGE_SNAPSHOT_PRICING.some(profile => profile.pricingSource)
+  ? CCUSAGE_SNAPSHOT_PRICING
+  : [...BASE_BUILTIN_PRICING, ...CCUSAGE_SNAPSHOT_PRICING];

@@ -48,12 +48,42 @@ function suffixes(name: string): string[] {
   for (let slash = name.indexOf("/"); slash >= 0; slash = name.indexOf("/", slash + 1)) result.push(name.slice(slash + 1));
   return result;
 }
-function containsIdentity(value: string, key: string): boolean {
-  for (let offset = value.indexOf(key); offset >= 0; offset = value.indexOf(key, offset + 1)) {
-    const before = value[offset - 1], rest = value.slice(offset + key.length);
-    if (before && /[a-z0-9]/i.test(before) || rest && /[a-z0-9]/i.test(rest[0])) continue;
-    if (/\d$/.test(key) && /^[-.]\d/.test(rest) && !/^[-.]\d{8}(?:$|[^a-z0-9])/i.test(rest)) continue;
-    return true;
+const neutralSuffix = /^(?:\[[^\]]*\]|[-._:@](?:\d{8}|\d{4}-\d{2}-\d{2}|v\d+:\d+|minimal|low|medium|high|xhigh|extra-low|extra-high|latest|default|beta))(?=$|[^a-z0-9])/i;
+const qwenThinkingFamilies = [
+  "qwen4-max", "qwen3.8-max", "qwen3.7-max", "qwen3.6-max", "qwen3-max",
+  "qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus", "qwen3.8-flash", "qwen3.7-flash",
+  "qwen3.6-flash", "qwen3.5-flash", "qwen-flash", "qwen3-vl-plus", "qwen3-vl-flash",
+  "qwen3.8-27b", "qwen3.6-35b-a3b", "qwen3.6-27b", "qwen3.5-397b-a17b", "qwen3.5-122b-a10b",
+  "qwen3.5-35b-a3b", "qwen3.5-27b", "qwen3-32b",
+].map(identity);
+
+function sameThinkingRate(family: string): boolean {
+  if (/(?:^|\.)(?:claude|gemini|deepseek|glm|kimi|mistral)-/i.test(family)) return true;
+  const qwen = /(?:^|\.)(qwen.*)$/i.exec(family)?.[1];
+  return qwen !== undefined && qwenThinkingFamilies.some(prefix => identity(qwen.toLowerCase()).startsWith(prefix));
+}
+
+function priceNeutralSuffix(rest: string, key: string): boolean {
+  const family = lastSegment(key);
+  while (rest) {
+    const match = neutralSuffix.exec(rest)
+      || (sameThinkingRate(family) && /^[-._:@]thinking(?=$|[^a-z0-9])/i.exec(rest))
+      || (/(?:^|\.)grok-/i.test(family) && /^[-._:@](?:non-)?reasoning(?=$|[^a-z0-9])/i.exec(rest));
+    if (!match) return false;
+    rest = rest.slice(match[0].length);
+  }
+  return true;
+}
+
+function matchesPricingKey(name: string, normalized: string, key: string): boolean {
+  const normalizedKey = identity(key);
+  if (normalizedKey.length > normalized.length) {
+    const start = normalizedKey.length - normalized.length;
+    return normalizedKey.endsWith(normalized) && !/[a-z0-9_-]/i.test(key[start - 1]);
+  }
+  for (let start = normalized.indexOf(normalizedKey); start >= 0; start = normalized.indexOf(normalizedKey, start + 1)) {
+    if (start > 0 && /[a-z0-9_-]/i.test(name[start - 1])) continue;
+    if (priceNeutralSuffix(name.slice(start + key.length), key)) return true;
   }
   return false;
 }
@@ -62,7 +92,7 @@ function fuzzy<T extends ResolverProfile>(rows: T[], name: string): T | null {
   if (!/[-.\d]/.test(lastSegment(name))) return null;
   const normalized = identity(name), segment = lastSegment(normalized), plans = servicePlans(normalized);
   const matches = rows.filter(row => !row.exactOnly && !free(row) && servicePlans(identity(row.modelId)).every(plan => plans.includes(plan))
-    && (containsIdentity(normalized, identity(row.modelId)) || containsIdentity(identity(row.modelId), normalized)));
+    && matchesPricingKey(name, normalized, row.modelId));
   const exactSegment = matches.some(row => lastSegment(identity(row.modelId)) === segment);
   return matches.filter(row => !exactSegment || lastSegment(identity(row.modelId)).length <= segment.length)
     .sort((a, b) => b.modelId.length - a.modelId.length || a.modelId.localeCompare(b.modelId))[0] || null;
@@ -75,7 +105,7 @@ export function resolveCatalogPricing<T extends ResolverProfile>(model: string |
     const raw = model.trim().replace(/\[1m\]$/i, "").replace(/@(?=gpt-)/g, "/");
     const segment = lastSegment(raw);
     const alias = aliases.find(([key]) => identity(key) === identity(segment))?.[1];
-    return [...new Set([raw, ...(alias ? [raw.slice(0, raw.length - segment.length) + alias] : []), raw.toLowerCase(), ...(raw.endsWith("-build") ? [raw.slice(0, -6)] : [])])];
+    return [...new Set([raw, ...(raw.startsWith("~") ? [raw.slice(1)] : []), ...(alias ? [raw.slice(0, raw.length - segment.length) + alias] : []), raw.toLowerCase(), ...(raw.endsWith("-build") ? [raw.slice(0, -6)] : [])])];
   });
   for (const name of names) { const found = authoritative(index, name, true); if (found) return found; }
   for (const model of models) {
