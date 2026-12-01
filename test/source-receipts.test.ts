@@ -1,3 +1,6 @@
+import http from "node:http";
+import { once } from "node:events";
+import { postSourceSnapshot } from "../src/api.js";
 import { describe, expect, it } from "vitest";
 import { parseSourceReceipt, type SourceSnapshot } from "../src/source-receipts.js";
 
@@ -6,7 +9,7 @@ const digest = "b".repeat(64);
 const scope = { agent: "codex", day: "2026-11-25" };
 const snapshot: SourceSnapshot = { snapshot_version: "daily-v1", source_receipts: 1, daily: [],
   coverage: [{ ...scope, revision: 3, sources: [{ id, bytes: 100, digest, daily: [] }] }] };
-const accepted = { accepted: 1, updated: 1, source_receipts: 1, conflicts: [], protected: [] };
+const accepted = { accepted: 0, updated: 0, source_receipts: 1, conflicts: [], protected: [] };
 
 describe("source upload receipts", () => {
   it("requires an explicit merge outcome even for HTTP success", () => {
@@ -22,4 +25,22 @@ describe("source upload receipts", () => {
     }
     expect(() => parseSourceReceipt({ ...accepted, conflicts: [anchor], protected: [{ ...scope, id }] }, snapshot)).toThrow(/receipt/i);
   });
+});
+
+it("recognizes a gateway body limit even when the response is plain text", async () => {
+  const server = http.createServer((request, response) => {
+    request.resume();
+    const exceedsLimit = Number(request.headers["content-length"]) > 32;
+    response.writeHead(exceedsLimit ? 413 : 204);
+    response.end(exceedsLimit ? "Request body too large" : undefined);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP address");
+    await expect(postSourceSnapshot(`http://127.0.0.1:${address.port}`, "tu_dev_test", snapshot)).rejects.toMatchObject({ status: 413 });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
