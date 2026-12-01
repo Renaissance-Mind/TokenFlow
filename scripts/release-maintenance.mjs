@@ -6,6 +6,7 @@ import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -164,4 +165,39 @@ for(const dir of new Set(releaseDirs)){
   if(allMatched)for(const name of ['mac','mac-arm64','win-unpacked','.icon-icns','.icon-ico']){
     const folder=path.join(dir,name);if(await goneOrDirectory(folder))await remove(folder,'published release build output');
   }
+}
+
+// Failed Electron/runtime downloads can leave large temporary copies even when
+// the final release directory has already been cleaned. Keep the shared cache.
+const tempRoot=await fs.realpath(os.tmpdir());
+const electronCache=process.env.ELECTRON_CACHE||path.join(os.homedir(),process.platform==='darwin'?'Library/Caches/electron':'.cache/electron');
+const cacheDirs=await goneOrDirectory(electronCache)?await fs.readdir(electronCache,{withFileTypes:true}):[];
+for(const entry of await fs.readdir(tempRoot,{withFileTypes:true})){
+  if(!entry.isDirectory()||!(/^(?:electron-download-|tokenflow-node-)[A-Za-z0-9]+$/.test(entry.name)))continue;
+  const dir=path.join(tempRoot,entry.name);
+  if(Date.now()-(await fs.stat(dir)).mtimeMs<24*60*60*1000||inUse(dir))continue;
+  const contents=await fs.readdir(dir,{withFileTypes:true});
+  const archive=contents.find(item=>item.isFile()&&(/^(?:electron|node)-v\d+\.\d+\.\d+-(?:darwin|win32|win|linux)-(?:arm64|x64)\.(?:zip|tar\.gz)$/.test(item.name)));
+  if(!archive)continue;
+  const file=path.join(dir,archive.name);
+  if(entry.name.startsWith('electron-download-')){
+    if(contents.length!==1)continue;
+    const size=(await fs.stat(file)).size;
+    let duplicate=false;
+    for(const folder of cacheDirs.filter(item=>item.isDirectory())){
+      const cached=path.join(electronCache,folder.name,archive.name);
+      const info=await fs.stat(cached).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+      if(info?.isFile()&&info.size===size&&await sha(cached)===await sha(file)){duplicate=true;break;}
+    }
+    if(!duplicate)continue;
+  }else{
+    if(!archive.name.startsWith('node-'))continue;
+    const extracted=archive.name.replace(/\.(zip|tar\.gz)$/,'');
+    if(!contents.every(item=>item.name===archive.name||item.name===extracted&&item.isDirectory()))continue;
+  }
+  if(process.platform!=='win32'){
+    const open=spawnSync('lsof',['-t','+D',dir],{encoding:'utf8',timeout:15000});
+    if(open.error||open.stdout?.trim()||![0,1].includes(open.status))continue;
+  }
+  await remove(dir,'abandoned packaging download; regenerable or verified duplicate');
 }
