@@ -9,32 +9,49 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
-const options={keep:new Set([root]),releaseDirs:[],dryRun:false};
+const gitAt=(repo,...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim();
+const git=(...args)=>gitAt(root,...args);
+const options={keep:new Set([root]),releaseDirs:[],additionalRepos:[],retainedDir:null,dryRun:false};
 for(let i=2;i<process.argv.length;i++){
   const arg=process.argv[i];
   if(arg==='--dry-run')options.dryRun=true;
-  else if(arg==='--keep-worktree'||arg==='--release-dir'){
+  else if(['--keep-worktree','--release-dir','--also-repo','--retained-dir'].includes(arg)){
     const value=process.argv[++i];if(!value)throw Error(`${arg} requires a path`);
     if(arg==='--keep-worktree')options.keep.add(path.resolve(value));
-    else options.releaseDirs.push(path.resolve(value));
+    else if(arg==='--release-dir')options.releaseDirs.push(path.resolve(value));
+    else if(arg==='--also-repo')options.additionalRepos.push(path.resolve(value));
+    else options.retainedDir=path.resolve(value);
   }else throw Error(`Unknown option ${arg}`);
 }
-function ancestor(commit,ref){
-  const result=spawnSync('git',['merge-base','--is-ancestor',commit,ref],{cwd:root});
+function ancestor(commit,ref,repo=root){
+  const result=spawnSync('git',['merge-base','--is-ancestor',commit,ref],{cwd:repo});
   if(result.status===0)return true;
   if(result.status===1)return false;
   throw Error(`Cannot compare ${commit} and ${ref}`);
 }
 const status=()=>git('status','--porcelain=v1','--untracked-files=no');
 if(git('branch','--show-current')!=='main'||status())throw Error('Run from a main checkout with all tracked changes committed');
-if(!options.dryRun){
-  git('fetch','origin','--prune');
-  if(!ancestor('origin/main','main'))throw Error('main has diverged from origin/main; reconcile it before release');
-  git('push','origin','main');
-  git('fetch','origin','--prune');
-  if(!ancestor('main','origin/main'))throw Error('Remote main does not contain local main');
-  console.log(`Remote main contains ${git('rev-parse','--short','main')}`);
+const repositories=[...new Set([root,...options.additionalRepos.map(repo=>gitAt(repo,'rev-parse','--show-toplevel'))])];
+for(const repo of repositories){
+  options.keep.add(repo);
+  if(options.dryRun)continue;
+  const g=(...args)=>gitAt(repo,...args);
+  g('fetch','origin','--prune');
+  if(!ancestor('origin/main','main',repo)&&!ancestor('main','origin/main',repo))throw Error(`main has diverged from origin/main: ${repo}`);
+  if(ancestor('origin/main','main',repo))g('push','origin','refs/heads/main:refs/heads/main');
+  for(const branch of g('for-each-ref','--format=%(refname:short)','refs/heads').split('\n').filter(Boolean)){
+    if(branch==='main'||Number(g('rev-list','--count',branch,'--not','--remotes=origin'))===0)continue;
+    const remote=`refs/remotes/origin/${branch}`;
+    const exists=spawnSync('git',['show-ref','--verify','--quiet',remote],{cwd:repo}).status===0;
+    if(exists&&!ancestor(remote,branch,repo))throw Error(`Local branch has diverged from origin/${branch}: ${repo}`);
+    g('push','origin',`refs/heads/${branch}:refs/heads/${branch}`);
+  }
+  g('fetch','origin','--prune');
+  if(!ancestor('main','origin/main',repo))throw Error(`Remote main does not contain local main: ${repo}`);
+  for(const branch of g('for-each-ref','--format=%(refname:short)','refs/heads').split('\n').filter(Boolean)){
+    if(Number(g('rev-list','--count',branch,'--not','--remotes=origin'))!==0)throw Error(`Unpushed commits remain: ${repo} ${branch}`);
+  }
+  console.log(`All committed refs are pushed: ${repo} (main ${g('rev-parse','--short','main')})`);
 }
 
 // A command line pointing into a checkout or artifact may belong to a running
@@ -42,7 +59,16 @@ if(!options.dryRun){
 const processes=process.platform==='win32'?[]:execFileSync('ps',['-axo','pid=,ppid=,command='],{encoding:'utf8',maxBuffer:16*1024*1024}).split('\n').map(line=>line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean).map(m=>({pid:Number(m[1]),parent:Number(m[2]),command:m[3]}));
 const own=new Set();let pid=process.pid;
 while(pid&&!own.has(pid)){own.add(pid);pid=processes.find(p=>p.pid===pid)?.parent;}
-const inUse=dir=>processes.some(p=>!own.has(p.pid)&&p.command.includes(dir+path.sep));
+const directories=[];
+if(process.platform!=='win32'){
+  const result=spawnSync('lsof',['-w','-d','cwd','-Fn'],{encoding:'utf8',timeout:15000,maxBuffer:16*1024*1024});
+  let owner=0;
+  for(const line of (result.stdout||'').split('\n')){
+    if(line.startsWith('p'))owner=Number(line.slice(1));
+    if(line.startsWith('n')&&!own.has(owner))directories.push(line.slice(1));
+  }
+}
+const inUse=dir=>directories.some(cwd=>cwd===dir||cwd.startsWith(dir+path.sep))||processes.some(p=>!own.has(p.pid)&&p.command.includes(dir));
 const goneOrDirectory=async dir=>fs.lstat(dir).then(s=>s.isDirectory()&&!s.isSymbolicLink(),error=>{if(error.code==='ENOENT')return false;throw error;});
 const remove=async (target,reason)=>{
   if(inUse(target)){console.log(`Keep (in use): ${target}`);return false;}
@@ -50,26 +76,56 @@ const remove=async (target,reason)=>{
   if(!options.dryRun)await fs.rm(target,{recursive:true,force:true});
   return true;
 };
-const rows=execFileSync('git',['worktree','list','--porcelain','-z'],{cwd:root,encoding:'utf8'}).split('\0\0').filter(Boolean);
-for(const row of rows){
-  const fields=Object.fromEntries(row.split('\0').filter(Boolean).map(item=>{const at=item.indexOf(' ');return at<0?[item,'']:[item.slice(0,at),item.slice(at+1)];}));
-  const dir=fields.worktree;
-  if(!dir||options.keep.has(path.resolve(dir))||'locked' in fields||!ancestor(fields.HEAD,'main'))continue;
-  // T3 thread paths remain attached to their agent. Its manager must detach
-  // them before removal; keep them rather than invalidate a live session.
-  if(dir.includes(`${path.sep}.t3-showai${path.sep}worktrees${path.sep}`)||inUse(dir)){
-    console.log(`Keep (attached or in use): ${dir}`);continue;
+for(const repo of repositories){
+  const g=(...args)=>gitAt(repo,...args);
+  const rows=execFileSync('git',['worktree','list','--porcelain','-z'],{cwd:repo,encoding:'utf8'}).split('\0\0').filter(Boolean);
+  for(const row of rows){
+    const fields=Object.fromEntries(row.split('\0').filter(Boolean).map(item=>{const at=item.indexOf(' ');return at<0?[item,'']:[item.slice(0,at),item.slice(at+1)];}));
+    const dir=fields.worktree;
+    if(!dir||options.keep.has(path.resolve(dir))||'locked' in fields||!ancestor(fields.HEAD,'main',repo))continue;
+    if(!options.dryRun&&!ancestor(fields.HEAD,'origin/main',repo))continue;
+    // Preserve T3-bound sessions and any checkout used by a live process.
+    if(dir.includes(`${path.sep}.t3-showai${path.sep}worktrees${path.sep}`)||inUse(dir)){
+      console.log(`Keep (attached or in use): ${dir}`);continue;
+    }
+    if(!await goneOrDirectory(dir))continue;
+    const changes=g('-C',dir,'status','--porcelain=v1','--untracked-files=all');
+    // Git does not ignore a symlink named node_modules via node_modules/.
+    const dependencyLink=changes==='?? node_modules'&&(await fs.lstat(path.join(dir,'node_modules'))).isSymbolicLink();
+    if(changes&&!dependencyLink){console.log(`Keep (uncommitted/untracked work): ${dir}`);continue;}
+    const ignored=g('-C',dir,'status','--porcelain=v1','--ignored=matching','--untracked-files=normal').split('\n').filter(line=>line.startsWith('!! '));
+    const disposable=/^!! (?:node_modules\/|dist\/|desktop\/(?:app|collector|node_modules|node-arm64|node-x64|test-results)\/|\.DS_Store$|\.wrangler\/|output\/|\.dev\.vars$)/;
+    if(ignored.some(line=>!disposable.test(line))){console.log(`Keep (unclassified ignored files): ${dir}`);continue;}
+    const retained=[];
+    for(const name of ['output','.dev.vars']){
+      if(ignored.some(line=>line===`!! ${name}`||line===`!! ${name}/`))retained.push(name);
+    }
+    const wrangler=path.join(dir,'.wrangler');
+    if(await goneOrDirectory(wrangler)){
+      // Wrangler state is not merely a build cache. Retain non-tmp contents.
+      if((await fs.readdir(wrangler)).some(name=>name!=='tmp'))retained.push('.wrangler');
+    }
+    if(retained.length&&!options.retainedDir){console.log(`Keep (unique local evidence/state): ${dir}`);continue;}
+    const destination=retained.length?path.join(options.retainedDir,`${path.basename(dir)}-${fields.HEAD.slice(0,8)}-${createHash('sha256').update(dir).digest('hex').slice(0,8)}-${Date.now()}`):null;
+    if(destination&&path.resolve(destination).startsWith(path.resolve(dir)+path.sep))throw Error('Retained files must be outside the worktree');
+    console.log(`${options.dryRun?'Would remove':'Remove'} merged clean worktree: ${dir}`);
+    if(destination)console.log(`${options.dryRun?'Would retain':'Retain'} ${retained.join(', ')} outside checkout: ${destination}`);
+    if(options.dryRun)continue;
+    const moved=[];
+    try{
+      if(destination){
+        await fs.mkdir(destination,{recursive:true,mode:0o700});
+        for(const name of retained){await fs.rename(path.join(dir,name),path.join(destination,name));moved.push(name);}
+        await fs.writeFile(path.join(destination,'origin.json'),JSON.stringify({worktree:dir,commit:fields.HEAD},null,2),{mode:0o600});
+      }
+      g('worktree','remove','--force',dir);
+    }catch(error){
+      for(const name of moved)await fs.rename(path.join(destination,name),path.join(dir,name));
+      throw error;
+    }
   }
-  if(!await goneOrDirectory(dir))continue;
-  const changes=git('-C',dir,'status','--porcelain=v1','--untracked-files=all');
-  if(changes){console.log(`Keep (uncommitted/untracked work): ${dir}`);continue;}
-  const ignored=git('-C',dir,'status','--porcelain=v1','--ignored=matching','--untracked-files=normal').split('\n').filter(Boolean);
-  const disposable=/^!! (?:node_modules\/|dist\/|desktop\/(?:app|collector|node_modules|node-arm64|node-x64|test-results)\/|\.DS_Store$)/;
-  if(ignored.some(line=>!disposable.test(line))){console.log(`Keep (unclassified ignored files): ${dir}`);continue;}
-  console.log(`${options.dryRun?'Would remove':'Remove'} merged clean worktree: ${dir}`);
-  if(!options.dryRun)git('worktree','remove','--force',dir);
+  if(!options.dryRun)g('worktree','prune');
 }
-if(!options.dryRun)git('worktree','prune');
 for(const rel of ['.playwright-cli','desktop/test-results']){
   const dir=path.join(root,rel);
   if(await goneOrDirectory(dir)&&spawnSync('git',['check-ignore','-q',rel],{cwd:root}).status===0)await remove(dir,'generated test cache');
