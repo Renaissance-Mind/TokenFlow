@@ -268,12 +268,17 @@ async function requestJsonOnce(
     throw new TokenFlowNetworkError(url, error);
   }
   const text = await response.text();
-  const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   if (!response.ok) {
-    const message = typeof data.error === "string" ? data.error : `HTTP ${response.status}`;
+    let message = `HTTP ${response.status}`;
+    try {
+      const detail: unknown = JSON.parse(text);
+      if (detail && typeof detail === "object" && "error" in detail && typeof detail.error === "string") message = detail.error;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
     throw new TokenFlowHttpError(response.status, message);
   }
-  return data;
+  return text ? JSON.parse(text) : {};
 }
 
 async function fetchWithTimeout(url: string, init: HttpRequestOptions): Promise<HttpResponse> {
