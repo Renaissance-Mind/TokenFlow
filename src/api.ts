@@ -1,3 +1,4 @@
+import { parseSourceReceipt, type SourceReceipt, type SourceSnapshot } from "./source-receipts.js";
 import {
   replacementScopeKey,
   toIngestPayload,
@@ -106,6 +107,20 @@ export async function ingestUsage(params: {
   return { inserted, updated, accepted, supersededDaily };
 }
 
+export async function requireSourceReceipts(serverUrl: string): Promise<void> {
+  const capabilities = await getJson(`${serverUrl}/api/sync-capabilities`);
+  if (capabilities.snapshot_merge !== true || capabilities.source_contributions !== 1 || capabilities.source_receipts !== 1) {
+    throw new Error("Server upgrade required for verified source upload receipts");
+  }
+}
+
+export async function postSourceSnapshot(
+  serverUrl: string, token: string, snapshot: SourceSnapshot, authorize?: () => Promise<unknown>,
+): Promise<SourceReceipt> {
+  const reply = await requestJson(`${serverUrl}/api/ingest`, "POST", snapshot, token, authorize);
+  return parseSourceReceipt(reply, snapshot);
+}
+
 export async function ingestUsageSnapshot(params: {
   serverUrl: string;
   uploadToken?: string;
@@ -119,10 +134,7 @@ export async function ingestUsageSnapshot(params: {
   if (!token) throw new Error("Missing upload token");
   // Delta uploads require merge support; never send them to an older server
   // that would interpret each batch as a complete-device replacement.
-  if (params.coverage !== undefined) {
-    const capabilities = await getJson(`${params.serverUrl}/api/sync-capabilities`);
-    if (capabilities.snapshot_merge !== true || capabilities.source_contributions !== 1) throw new Error("Server upgrade required for incremental history sync");
-  }
+  if (params.coverage !== undefined) await requireSourceReceipts(params.serverUrl);
   const scopeKey = (agent: string, day: string) => `${agent}\0${day}`;
   const scopes = [...new Set([...params.buckets.map(bucket => scopeKey(bucket.agent, bucket.bucketStart.slice(0, 10))),
     ...(params.coverage || []).map(proof => scopeKey(proof.agent, proof.day))])].sort();
@@ -134,10 +146,19 @@ export async function ingestUsageSnapshot(params: {
     const payload = toUsageSnapshotPayload(params.buckets.filter(bucket => selected.has(scopeKey(bucket.agent, bucket.bucketStart.slice(0, 10)))), {
       deviceName: params.deviceName, platform: params.platform,
     });
-    if (params.coverage !== undefined) payload.coverage = params.coverage.filter(proof => selected.has(scopeKey(proof.agent, proof.day)));
-    const data = await postJson(`${params.serverUrl}/api/ingest`, payload, token);
-    accepted += Number(data.accepted || 0);
-    updated += Number(data.updated || 0);
+    if (params.coverage === undefined) {
+      const data = await postJson(`${params.serverUrl}/api/ingest`, payload, token);
+      accepted += Number(data.accepted || 0);
+      updated += Number(data.updated || 0);
+    } else {
+      const coverage = params.coverage.filter(proof => selected.has(scopeKey(proof.agent, proof.day)));
+      const receipt = await postSourceSnapshot(params.serverUrl, token, { ...payload, source_receipts: 1, coverage });
+      if (receipt.conflicts.length || receipt.protected.length) {
+        throw new Error("The server retained source history. Retry through the collector to reconcile the upload.");
+      }
+      accepted += receipt.accepted;
+      updated += receipt.updated;
+    }
   }
   return { accepted, updated };
 }
@@ -214,8 +235,10 @@ async function requestJson(
   method: "GET" | "POST" | "PATCH",
   body?: unknown,
   bearerToken?: string,
+  authorize?: () => Promise<unknown>,
 ): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt += 1) {
+    await authorize?.();
     try {
       return await requestJsonOnce(url, method, body, bearerToken);
     } catch (error) {
@@ -248,7 +271,7 @@ async function requestJsonOnce(
   const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   if (!response.ok) {
     const message = typeof data.error === "string" ? data.error : `HTTP ${response.status}`;
-    throw new Error(message);
+    throw new TokenFlowHttpError(response.status, message);
   }
   return data;
 }
@@ -280,6 +303,10 @@ function requestTimeoutMs(url: string, init: HttpRequestOptions): number {
   );
   if (!Number.isFinite(value) || value < 1_000) return defaultTimeout;
   return Math.floor(value);
+}
+
+export class TokenFlowHttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
 }
 
 class TokenFlowNetworkError extends Error {

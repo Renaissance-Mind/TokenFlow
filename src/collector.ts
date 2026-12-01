@@ -1,15 +1,13 @@
-import { ACCOUNTING_REVISION, collectCoverage, coverageFingerprint, coverageKey, readCoverageState, writeCoverageState } from "./sync-coverage.js";
+import { syncSourceUsage } from "./source-sync.js";
 import { publishLocalCache } from "./local-cache.js";
 import type { ScanProgress } from "./scan-progress.js";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { lock } from "proper-lockfile";
-import { ingestUsageSnapshot, syncPing } from "./api.js";
 import { normalizeServerUrl, readConfig, tokenUsageDir, writeConfig } from "./config.js";
 import { collectLocalUsage, type CollectionResult } from "./file-scan.js";
 import { refreshPricingCatalog } from "./server-pricing-catalog.js";
-import { markSyncPlanUploaded, planIncrementalSync, readSyncState, writeSyncState } from "./sync-state.js";
 import { aggregateEvents } from "./usage-buckets.js";
 import type { UsageBucket } from "./types.js";
 
@@ -66,7 +64,8 @@ export async function syncLocalUsageWithHeldLock(options: SyncOptions = {}): Pro
   const config = await readConfig();
   const uploadToken = config?.apiToken || config?.deviceToken;
   if (!config || !uploadToken) throw new Error("Not logged in. Run tokenflow login first.");
-  const serverUrl = normalizeServerUrl(options.serverUrl || config.serverUrl);
+  const configuredServer = config.serverUrl;
+  const serverUrl = normalizeServerUrl(options.serverUrl || configuredServer);
   const deviceName = config.deviceName || os.hostname();
   options.onPhase?.("scan");
   const collection = await collectLocalUsage(options.home, options.onProgress, options.signal);
@@ -75,39 +74,26 @@ export async function syncLocalUsageWithHeldLock(options: SyncOptions = {}): Pro
   options.signal?.throwIfAborted();
   options.onPhase?.("pricing");
   const pricing = await refreshPricingCatalog(serverUrl);
-  const buckets = aggregateEvents(collection.events, [...pricing.catalog?.profiles || [], ...collection.pricingProfiles]);
+  const profiles = [...pricing.catalog?.profiles || [], ...collection.pricingProfiles];
+  const buckets = aggregateEvents(collection.events, profiles);
   await publishLocalCache(collection, config, buckets);
-  const state = await readSyncState();
-  const coverageState = await readCoverageState();
-  const coverage = await collectCoverage(collection.events, collection.scannedFiles || [], coverageState, [...pricing.catalog?.profiles || [], ...collection.pricingProfiles], options.home);
-  const plan = planIncrementalSync(buckets, state, { maxBuckets: Number.MAX_SAFE_INTEGER });
-  const changedScopes = new Set(plan.buckets.map(bucket => coverageKey({ agent: bucket.agent, day: bucket.bucketStart.slice(0, 10) })));
-  const previousProofs = new Map(coverageState.scopes.map(proof => [coverageKey(proof), coverageFingerprint(proof)]));
-  for (const proof of coverage) if (coverageFingerprint(proof) !== previousProofs.get(coverageKey(proof))) changedScopes.add(coverageKey(proof));
-  if (coverageState.revision !== ACCOUNTING_REVISION) for (const bucket of buckets) changedScopes.add(coverageKey({ agent: bucket.agent, day: bucket.bucketStart.slice(0, 10) }));
-  // Send complete agent/day scopes for changed data, never the entire history.
-  const delta = buckets.filter(bucket => changedScopes.has(coverageKey({ agent: bucket.agent, day: bucket.bucketStart.slice(0, 10) })));
-  const deltaCoverage = coverage.filter(proof => changedScopes.has(coverageKey(proof)));
-  const authorization = await readConfig();
-  if ((authorization?.apiToken || authorization?.deviceToken) !== uploadToken || authorization?.serverUrl !== config.serverUrl) throw new Error("Collector authorization changed during collection. Retry with the current account.");
-  options.signal?.throwIfAborted();
+  async function checkAuthorization() {
+    options.signal?.throwIfAborted();
+    const current = await readConfig();
+    if (!current || (current.apiToken || current.deviceToken) !== uploadToken || current.serverUrl !== configuredServer
+      || (current.apiToken && (current.deviceName || os.hostname()) !== deviceName)) {
+      throw new Error("Collector authorization changed during sync. Retry with the current account.");
+    }
+    return current;
+  }
+  await checkAuthorization();
   options.onPhase?.("upload");
-  let result = { accepted: 0, updated: 0 };
-  if (changedScopes.size) {
-    result = await ingestUsageSnapshot({ serverUrl, uploadToken, deviceName, platform: process.platform, buckets: delta, coverage: deltaCoverage });
-    await writeSyncState(markSyncPlanUploaded(state,
-      { buckets, replaceDailyBuckets: [], replaceUnknownBuckets: [] }, new Date().toISOString()));
-    await writeCoverageState({ revision: ACCOUNTING_REVISION, scopes: coverage });
-  } else {
-    await syncPing(serverUrl, uploadToken, { deviceName, platform: process.platform });
-  }
-  const latest = await readConfig();
-  if ((latest?.apiToken || latest?.deviceToken) !== uploadToken || latest?.serverUrl !== config.serverUrl) {
-    throw new Error("Collector authorization changed during sync. Retry with the current account.");
-  }
+  const result = await syncSourceUsage({ serverUrl, uploadToken, deviceName, apiKey: Boolean(config.apiToken), collection, buckets,
+    pricing: profiles, home: options.home, signal: options.signal, checkAuthorization });
+  const latest = await checkAuthorization();
   const lastSyncAt = new Date().toISOString();
-  await writeConfig({ ...latest!, serverUrl, lastSyncAt });
+  await writeConfig({ ...latest, serverUrl, lastSyncAt });
   return { events: collection.events.length, collection, buckets, sources: collection.sources, uploaded: result.accepted,
     updated: result.updated, lastSyncAt,
-    warning: [pricing.warning, ...collection.sources.flatMap(source => source.warnings || [])].filter(Boolean).join("\n") || undefined };
+    warning: [result.warning, pricing.warning, ...collection.sources.flatMap(source => source.warnings || [])].filter(Boolean).join("\n") || undefined };
 }

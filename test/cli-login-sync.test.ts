@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { main } from "../src/cli.js";
+import { writeConfig } from "../src/config.js";
 
 const originalEnv = { ...process.env };
 
@@ -81,6 +82,34 @@ describe("CLI login initial sync", () => {
     expect(server.uploadedBucketCount).toBe(1);
   });
 });
+
+it("preserves an offline source batch when the original log disappears before retry", async () => {
+  const root = await prepareUsageHome("tokenflow-sync-offline-");
+  process.env.HOME = root;
+  process.env.TOKENFLOW_SCAN_HOME = root;
+  const server = createServer(request => request.socket.destroy());
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP address");
+    const token = "tu_dev_offline";
+    await writeConfig({ serverUrl: `http://127.0.0.1:${address.port}`, deviceToken: token, installedAt: new Date().toISOString() });
+    await expect(main(["sync", "--auto"])).rejects.toThrow(/Unable to reach/);
+    const state = path.join(root, "tokenflow");
+    const files = (await fs.readdir(state)).filter(name => name.startsWith("sync-pending-") && name.endsWith(".json"));
+    expect(files).toHaveLength(1);
+    const pending = path.join(state, files[0]);
+    const original = await fs.readFile(pending, "utf8");
+    expect(original).not.toContain(token);
+    expect(JSON.parse(original).snapshot.daily[0].total_tokens).toBe(130);
+    await fs.rm(path.join(root, "codex", "sessions"), { recursive: true });
+    await expect(main(["sync", "--auto"])).rejects.toThrow(/Unable to reach/);
+    expect(await fs.readFile(pending, "utf8")).toBe(original);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
 
 async function prepareUsageHome(prefix: string): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -159,7 +188,7 @@ async function startLoginServer(): Promise<{
     uploadedBucketCount: 0,
   };
   const server = createServer(async (request, response) => {
-    if (request.method === "GET" && request.url === "/api/sync-capabilities") return json(response, { snapshot_merge: true, source_contributions: 1 });
+    if (request.method === "GET" && request.url === "/api/sync-capabilities") return json(response, { snapshot_merge: true, source_contributions: 1, source_receipts: 1 });
     if (request.method === "POST" && request.url === "/api/device/start") {
       return json(response, {
         device_code: "device_code_test",
@@ -191,7 +220,7 @@ async function startLoginServer(): Promise<{
       state.ingestCalls += 1;
       const daily = Array.isArray(body.daily) ? (body.daily as Array<{ slots?: unknown[] }>) : [];
       state.uploadedBucketCount += daily.reduce((total, day) => total + (Array.isArray(day.slots) ? day.slots.length : 0), 0);
-      return json(response, { snapshot: true, accepted: state.uploadedBucketCount, updated: daily.length });
+      return json(response, { snapshot: true, source_receipts: 1, conflicts: [], protected: [], accepted: state.uploadedBucketCount, updated: daily.length });
     }
     if (request.method === "POST" && request.url === "/api/sync-ping") {
       state.syncPingCalls += 1;

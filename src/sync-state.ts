@@ -20,7 +20,10 @@ export interface ReplacementSyncRecord {
   uploadedAt: string;
 }
 
+export interface DayReceipt { input: string; retained?: number }
+
 export interface SyncState {
+  sourceReceipts?: { destination: string; days: Record<string, DayReceipt> };
   version: 3;
   buckets: Record<string, BucketSyncRecord>;
   dailyReplacements: Record<string, ReplacementSyncRecord>;
@@ -28,6 +31,7 @@ export interface SyncState {
 }
 
 interface StoredSyncState {
+  sourceReceipts?: SyncState["sourceReceipts"];
   version?: number;
   buckets?: Record<string, BucketSyncRecord>;
   dailyReplacements?: Record<string, ReplacementSyncRecord>;
@@ -55,6 +59,7 @@ export async function readSyncState(home = os.homedir()): Promise<SyncState> {
   if (parsed.version !== SYNC_STATE_VERSION) return emptySyncState();
   return {
     version: SYNC_STATE_VERSION,
+    ...(parsed.sourceReceipts && { sourceReceipts: parsed.sourceReceipts }),
     buckets: parsed.buckets || {},
     dailyReplacements: parsed.dailyReplacements || {},
     unknownDailyReplacements: parsed.unknownDailyReplacements || {},
@@ -99,6 +104,7 @@ export function planIncrementalSync(
 
 export function markSyncPlanUploaded(state: SyncState, plan: IncrementalSyncPlan, uploadedAt: string): SyncState {
   const next: SyncState = {
+    ...state,
     version: SYNC_STATE_VERSION,
     buckets: { ...state.buckets },
     dailyReplacements: { ...state.dailyReplacements },
