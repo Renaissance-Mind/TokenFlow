@@ -1,6 +1,6 @@
 {
   "source": "TokenFlow_Server/src/html.ts:dashboardHtml",
-  "sha256": "cb81827a3af62c1c826dc0faf6c30e68f4c9c0bf835793c54f01f73dd5822c66",
+  "sha256": "6fa53942d45242c2f16959d0722725c7ef3ab908ff55c2609a391293d43992ea",
   "echarts": "6.1.0",
   "inter": "5.3.0"
 }

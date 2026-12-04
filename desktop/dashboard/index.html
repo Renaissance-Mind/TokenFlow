@@ -1739,6 +1739,7 @@
         'embed.view': 'View',
         'embed.layout': 'Layout',
         'embed.theme': 'Theme',
+        'embed.language': 'Language',
         'embed.cost': 'Cost',
         'embed.show': 'Show',
         'embed.hide': 'Hide',
@@ -2015,6 +2016,7 @@
         'embed.view': '视图',
         'embed.layout': '版式',
         'embed.theme': '主题',
+        'embed.language': '语言',
         'embed.cost': '金额',
         'embed.show': '显示',
         'embed.hide': '隐藏',
@@ -5693,8 +5695,12 @@
     function moduleConfigFromNode(trigger) {
       return moduleConfigFromElement(trigger.closest('[data-embed-widget], [data-export-chart]'));
     }
+    function defaultEmbedLang() {
+      return String(currentLanguage || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    }
     function moduleConfigFromElement(module) {
       if (!module) return null;
+      const lang = defaultEmbedLang();
       if (module.dataset.exportChart) {
         const width = numberAttribute(module.dataset.embedWidth, 560);
         const height = numberAttribute(module.dataset.embedHeight, 320);
@@ -5708,6 +5714,7 @@
             view: module.dataset.exportChart === 'hourProfile' ? hourlyView : '',
             displayStyle: analyticsChartViews[module.dataset.exportChart] || '',
             tzOffset: (module.dataset.exportChart === 'hourProfile' || module.dataset.exportChart === 'punchCard') ? new Date().getTimezoneOffset() : null,
+            lang,
             width,
             height
           }
@@ -5717,6 +5724,7 @@
       const fallback = EMBED_MODULES[widget] || EMBED_MODULES.heatmap;
       const config = {
         widget,
+        lang,
         width: numberAttribute(module.dataset.embedWidth, fallback.width),
         height: numberAttribute(module.dataset.embedHeight, fallback.height)
       };
@@ -5762,6 +5770,7 @@
       if ((config.chart === 'hourProfile' || config.chart === 'punchCard') && Number.isFinite(config.tzOffset)) {
         params.set('tz_offset', String(config.tzOffset));
       }
+      params.set('lang', config.lang === 'zh' ? 'zh' : 'en');
       params.set('width', String(config.width || 560));
       params.set('height', String(config.height || 320));
       return params;
@@ -5819,6 +5828,7 @@
       if (config.widget === 'stat') {
         params.set('stat', config.stat || 'total_tokens');
       }
+      params.set('lang', config.lang === 'zh' ? 'zh' : 'en');
       params.set('width', String(config.width || 760));
       params.set('height', String(config.height || 260));
     }
@@ -5947,6 +5957,10 @@
           { value: 'dark', label: t('embed.dark') }
         ], config.theme || 'light', 'setModuleShareTheme'));
       }
+      controls.push(moduleShareChoiceControl(t('embed.language'), [
+        { value: 'en', label: 'EN' },
+        { value: 'zh', label: '中文' }
+      ], config.lang === 'zh' ? 'zh' : 'en', 'setModuleShareLang'));
       controls.push(
         moduleShareDimensionControl('width', t('embed.width'), numberAttribute(config.width, defaultModuleShareSize(config).width), 220, 1600, 20),
         moduleShareDimensionControl('height', t('embed.height'), numberAttribute(config.height, defaultModuleShareSize(config).height), 120, 1200, 10)
@@ -6060,6 +6074,11 @@
     function setModuleShareShowCost(value) {
       if (!moduleShareState) return;
       moduleShareState.config.showCost = value !== '0';
+      renderModuleSharePopover();
+    }
+    function setModuleShareLang(value) {
+      if (!moduleShareState) return;
+      moduleShareState.config.lang = value === 'zh' ? 'zh' : 'en';
       renderModuleSharePopover();
     }
     const STAT_LABEL_KEYS = { total_tokens: 'metric.totalTokens', cost_usd: 'metric.costUsd', input_tokens: 'metric.totalInput', output_tokens: 'metric.output', cached_input: 'label.cachedInput' };
