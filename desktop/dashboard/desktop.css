@@ -12,7 +12,7 @@ body{--desktop-top:var(--desktop-toolbar-height)}
 .desktop-toolbar button:disabled{opacity:.4;cursor:default}
 .tbti-sidebar{top:var(--desktop-top);height:calc(100vh - var(--desktop-top));overflow:clip}
 .filters{top:var(--desktop-top)}
-.session-only,.module-share-trigger,[onclick="logout()"],.legal-footer{display:none!important}
+.session-only,.module-share-trigger,.widget-share-trigger,.share-cards-panel,[onclick="logout()"],.legal-footer{display:none!important}
 @media(max-width:1100px){.has-operation-progress #desktopDataSource{display:none}.desktop-actions{gap:16px}.desktop-heading{gap:12px}}
 @media(max-width:960px){.tbti-sidebar{top:auto;height:auto}.filters{top:auto}}
 @media(max-width:850px){.desktop-actions{gap:12px}}

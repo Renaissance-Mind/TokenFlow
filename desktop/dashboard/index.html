@@ -727,6 +727,7 @@
         var(--bg);
     }
     .share-preview img { display: block; max-width: 100%; max-height: 190px; object-fit: contain; filter: drop-shadow(0 10px 24px rgba(18, 20, 23, 0.12)); transition: opacity 200ms ease; }
+    .share-preview.is-tall img { max-height: 310px; }
     .share-preview.is-loading img { opacity: 0.35; }
     .share-preview figcaption { position: absolute; left: 18px; bottom: 8px; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11.5px; }
     .share-preview figcaption:empty { display: none; }
@@ -810,6 +811,54 @@
     .share-format.is-failed .share-format-icon { color: var(--critical); border-color: var(--critical); }
     .module-share-status { min-height: 18px; margin-top: 8px; color: var(--muted); font-size: 12px; text-align: center; }
     .module-share-status.is-error { color: var(--critical); }
+
+    /* ---- Homepage share cards gallery ---- */
+    .share-cards-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 1120px) { .share-cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .share-cards-grid { grid-template-columns: minmax(0, 1fr); } }
+    .share-card-tile {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--surface);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+    }
+    .share-card-tile:hover {
+      border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+      background: var(--surface-raised);
+      transform: translateY(-2px);
+      box-shadow: 0 12px 28px -18px rgba(18, 20, 23, 0.22);
+    }
+    .share-card-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .share-card-thumb {
+      height: 118px;
+      border-radius: 11px;
+      border: 1px solid var(--line);
+      background:
+        radial-gradient(circle at 18% 12%, var(--accent-soft), transparent 52%),
+        var(--bg);
+      display: grid;
+      place-items: center;
+      padding: 10px;
+      overflow: hidden;
+    }
+    .share-card-thumb svg { display: block; max-width: 100%; max-height: 100%; }
+    .share-card-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .share-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .share-card-name { font-size: 13.5px; font-weight: 650; letter-spacing: -0.01em; color: var(--text); }
+    .share-card-dim { font-family: var(--mono); font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .share-card-desc { font-size: 12px; line-height: 1.4; color: var(--muted); }
 
     /* ---- TBTI identity column ---- */
     .tbti-hero {
@@ -1144,6 +1193,9 @@
           <button type="button" class="tbti-dock-button is-primary" id="dashboardShareButton" onclick="shareDashboard()" data-i18n-label="control.share" data-i18n-title="control.share">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3.5v9.75"/><path d="m8 9.5 4 4 4-4"/><path d="M4.75 15.5v1.75A2.75 2.75 0 0 0 7.5 20h9a2.75 2.75 0 0 0 2.75-2.75V15.5"/></svg>
           </button>
+          <button type="button" class="tbti-dock-button widget-share-trigger" id="profileCardsShareButton" data-embed-widget="profile" data-embed-variant="sidebar" data-embed-days="30" data-embed-width="316" data-embed-height="704" onclick="openModuleSharePopover(this)" aria-haspopup="dialog" aria-expanded="false" data-i18n-label="control.shareCards" data-i18n-title="control.shareCards">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.75" y="4.25" width="7" height="15.5" rx="2"/><rect x="13.25" y="4.25" width="7" height="7" rx="2"/><rect x="13.25" y="13.75" width="7" height="6" rx="2"/></svg>
+          </button>
           <button type="button" class="tbti-dock-button" id="themeToggle" onclick="toggleTheme()">
             <span data-theme-icon><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19.25 14.6A7.75 7.75 0 0 1 9.4 4.75a7.75 7.75 0 1 0 9.85 9.85Z"/></svg></span>
           </button>
@@ -1416,6 +1468,97 @@
           <div id="tokenMix" class="chart-block"></div>
         </div>
       </div>
+      <div id="shareCardsPanel" class="panel full-width-panel share-cards-panel" style="--section-ink: var(--ink-accent)">
+        <div class="section-head">
+          <h2 data-i18n="heading.shareCards">Share cards</h2>
+          <div class="section-actions"><span class="muted small" data-i18n="subtitle.shareCards">Embeddable cards for personal homepages &amp; READMEs</span></div>
+        </div>
+        <div class="share-cards-grid">
+          <button type="button" class="share-card-tile embeddable-module" data-embed-widget="profile" data-embed-variant="sidebar" data-embed-days="30" data-embed-width="316" data-embed-height="704" onclick="openModuleSharePopover(this)">
+            <div class="share-card-thumb" aria-hidden="true">
+              <svg width="64" height="96" viewBox="0 0 64 96" fill="none">
+                <rect x="4" y="2" width="56" height="92" rx="9" fill="var(--surface-raised)" stroke="var(--line-strong)"/>
+                <circle cx="13" cy="11" r="3" fill="#2a78d6"/>
+                <rect x="19" y="9.5" width="18" height="3" rx="1.5" fill="var(--text)" opacity="0.65"/>
+                <rect x="44" y="8.5" width="10" height="5" rx="2.5" fill="var(--line)"/>
+                <rect x="10" y="19" width="24" height="7" rx="2" fill="var(--text)" opacity="0.82"/>
+                <path d="M10 34 C18 30, 26 36, 34 31 C42 28, 48 31, 54 28" stroke="#2a78d6" stroke-width="1.6" stroke-linecap="round"/>
+                <rect x="10" y="40" width="44" height="17" rx="3" fill="var(--heat-1)" opacity="0.6"/>
+                <rect x="12" y="42" width="6" height="6" rx="1.2" fill="#2a78d6"/><rect x="20" y="42" width="6" height="6" rx="1.2" fill="#86b6ef"/><rect x="28" y="42" width="6" height="6" rx="1.2" fill="#1c5cab"/><rect x="36" y="42" width="6" height="6" rx="1.2" fill="#3987e5"/><rect x="44" y="42" width="8" height="6" rx="1.2" fill="#86b6ef"/>
+                <rect x="10" y="62" width="20" height="3" rx="1.5" fill="#d97757"/><rect x="32" y="62" width="12" height="3" rx="1.5" fill="#10a37f"/><rect x="46" y="62" width="8" height="3" rx="1.5" fill="#3186ff"/>
+                <rect x="10" y="69" width="44" height="2.5" rx="1.2" fill="var(--line)"/><rect x="10" y="74" width="36" height="2.5" rx="1.2" fill="var(--line)"/>
+                <rect x="10" y="81" width="20" height="8" rx="2.5" fill="var(--bg)" stroke="var(--line)"/><rect x="34" y="81" width="20" height="8" rx="2.5" fill="var(--bg)" stroke="var(--line)"/>
+              </svg>
+            </div>
+            <div class="share-card-meta">
+              <div class="share-card-head"><span class="share-card-name" data-i18n="card.sidebar.title">Sidebar card</span><span class="share-card-dim">316×704</span></div>
+              <span class="share-card-desc" data-i18n="card.sidebar.desc">Usage, sparkline, 16W heatmap, models &amp; harnesses</span>
+            </div>
+          </button>
+          <button type="button" class="share-card-tile embeddable-module" data-embed-widget="profile" data-embed-variant="compact" data-embed-days="30" data-embed-width="316" data-embed-height="612" onclick="openModuleSharePopover(this)">
+            <div class="share-card-thumb" aria-hidden="true">
+              <svg width="64" height="96" viewBox="0 0 64 96" fill="none">
+                <rect x="4" y="8" width="56" height="80" rx="9" fill="var(--surface-raised)" stroke="var(--line-strong)"/>
+                <circle cx="13" cy="17" r="3" fill="#0f766e"/>
+                <rect x="19" y="15.5" width="18" height="3" rx="1.5" fill="var(--text)" opacity="0.65"/>
+                <rect x="44" y="14.5" width="10" height="5" rx="2.5" fill="var(--line)"/>
+                <rect x="10" y="25" width="24" height="6.5" rx="2" fill="var(--text)" opacity="0.82"/>
+                <rect x="10" y="36" width="44" height="16" rx="3" fill="var(--accent-soft)"/>
+                <rect x="12" y="38" width="6" height="5.5" rx="1.2" fill="#0f766e"/><rect x="20" y="38" width="6" height="5.5" rx="1.2" fill="#5eead4"/><rect x="28" y="38" width="6" height="5.5" rx="1.2" fill="#0f766e"/><rect x="36" y="38" width="6" height="5.5" rx="1.2" fill="#1fa391"/><rect x="44" y="38" width="8" height="5.5" rx="1.2" fill="#0f766e"/>
+                <rect x="10" y="57" width="22" height="3" rx="1.5" fill="#d97757"/><rect x="34" y="57" width="12" height="3" rx="1.5" fill="#10a37f"/><rect x="48" y="57" width="6" height="3" rx="1.5" fill="#3186ff"/>
+                <rect x="10" y="64" width="40" height="2.5" rx="1.2" fill="var(--line)"/>
+                <rect x="10" y="72" width="20" height="9" rx="2.5" fill="var(--bg)" stroke="var(--line)"/><rect x="34" y="72" width="20" height="9" rx="2.5" fill="var(--bg)" stroke="var(--line)"/>
+              </svg>
+            </div>
+            <div class="share-card-meta">
+              <div class="share-card-head"><span class="share-card-name" data-i18n="card.compact.title">Compact rail</span><span class="share-card-dim">316×612</span></div>
+              <span class="share-card-desc" data-i18n="card.compact.desc">Tighter vertical layout for sticky sidebars</span>
+            </div>
+          </button>
+          <button type="button" class="share-card-tile embeddable-module" data-embed-widget="profile" data-embed-variant="bento" data-embed-days="30" data-embed-width="680" data-embed-height="316" onclick="openModuleSharePopover(this)">
+            <div class="share-card-thumb" aria-hidden="true">
+              <svg width="142" height="72" viewBox="0 0 142 72" fill="none">
+                <rect x="2" y="4" width="138" height="64" rx="9" fill="var(--surface-raised)" stroke="var(--line-strong)"/>
+                <line x1="56" y1="11" x2="56" y2="61" stroke="var(--line)"/>
+                <circle cx="12" cy="14" r="2.8" fill="#2a78d6"/>
+                <rect x="18" y="12.5" width="18" height="3" rx="1.5" fill="var(--text)" opacity="0.65"/>
+                <rect x="10" y="23" width="26" height="7" rx="2" fill="var(--text)" opacity="0.82"/>
+                <rect x="10" y="34" width="38" height="9" rx="2.5" fill="var(--bg)" stroke="var(--line)"/>
+                <rect x="10" y="47" width="18" height="12" rx="2.5" fill="var(--bg)" stroke="var(--line)"/><rect x="31" y="47" width="18" height="12" rx="2.5" fill="var(--bg)" stroke="var(--line)"/>
+                <rect x="64" y="12" width="68" height="22" rx="3" fill="var(--heat-1)" opacity="0.55"/>
+                <rect x="67" y="15" width="6" height="6" rx="1.2" fill="#2a78d6"/><rect x="76" y="15" width="6" height="6" rx="1.2" fill="#86b6ef"/><rect x="85" y="15" width="6" height="6" rx="1.2" fill="#1c5cab"/><rect x="94" y="15" width="6" height="6" rx="1.2" fill="#3987e5"/><rect x="103" y="15" width="6" height="6" rx="1.2" fill="#1c5cab"/><rect x="112" y="15" width="6" height="6" rx="1.2" fill="#3987e5"/><rect x="121" y="15" width="8" height="6" rx="1.2" fill="#2a78d6"/>
+                <rect x="64" y="41" width="28" height="3" rx="1.5" fill="#d97757"/><rect x="94" y="41" width="18" height="3" rx="1.5" fill="#10a37f"/><rect x="114" y="41" width="18" height="3" rx="1.5" fill="#3186ff"/>
+                <rect x="64" y="49" width="30" height="3" rx="1.5" fill="var(--line)"/><rect x="100" y="49" width="32" height="3" rx="1.5" fill="var(--line)"/>
+                <rect x="64" y="56" width="26" height="3" rx="1.5" fill="var(--line)"/><rect x="100" y="56" width="24" height="3" rx="1.5" fill="var(--line)"/>
+              </svg>
+            </div>
+            <div class="share-card-meta">
+              <div class="share-card-head"><span class="share-card-name" data-i18n="card.bento.title">Bento landscape</span><span class="share-card-dim">680×316</span></div>
+              <span class="share-card-desc" data-i18n="card.bento.desc">Wide overview with 20W heatmap for READMEs</span>
+            </div>
+          </button>
+          <button type="button" class="share-card-tile embeddable-module" data-embed-widget="profile" data-embed-variant="badge" data-embed-days="30" data-embed-width="360" data-embed-height="184" onclick="openModuleSharePopover(this)">
+            <div class="share-card-thumb" aria-hidden="true">
+              <svg width="118" height="66" viewBox="0 0 118 66" fill="none">
+                <rect x="2" y="4" width="114" height="58" rx="9" fill="var(--surface-raised)" stroke="var(--line-strong)"/>
+                <circle cx="12" cy="14" r="2.8" fill="#1baf7a"/>
+                <rect x="18" y="12.5" width="22" height="3" rx="1.5" fill="var(--text)" opacity="0.65"/>
+                <rect x="92" y="11" width="16" height="6" rx="3" fill="var(--line)"/>
+                <rect x="10" y="24" width="34" height="8" rx="2" fill="var(--text)" opacity="0.82"/>
+                <rect x="10" y="35" width="42" height="2.5" rx="1.2" fill="var(--line)"/>
+                <rect x="70" y="25" width="4" height="12" rx="1.5" fill="#1baf7a" opacity="0.5"/><rect x="76" y="21" width="4" height="16" rx="1.5" fill="#1baf7a"/><rect x="82" y="28" width="4" height="9" rx="1.5" fill="#1baf7a" opacity="0.65"/><rect x="88" y="19" width="4" height="18" rx="1.5" fill="#1baf7a"/><rect x="94" y="24" width="4" height="13" rx="1.5" fill="#1baf7a" opacity="0.8"/><rect x="100" y="22" width="4" height="15" rx="1.5" fill="#1baf7a"/>
+                <line x1="10" y1="44" x2="108" y2="44" stroke="var(--line)"/>
+                <rect x="10" y="48" width="34" height="9" rx="3" fill="var(--bg)" stroke="var(--line)"/><rect x="47" y="48" width="9" height="9" rx="3" fill="var(--bg)" stroke="var(--line)"/>
+                <rect x="84" y="48" width="9" height="9" rx="3" fill="var(--bg)" stroke="var(--line)"/><rect x="96" y="48" width="9" height="9" rx="3" fill="var(--bg)" stroke="var(--line)"/>
+              </svg>
+            </div>
+            <div class="share-card-meta">
+              <div class="share-card-head"><span class="share-card-name" data-i18n="card.badge.title">Mini badge</span><span class="share-card-dim">360×184</span></div>
+              <span class="share-card-desc" data-i18n="card.badge.desc">Compact bio card with rhythm bars &amp; logos</span>
+            </div>
+          </button>
+        </div>
+      </div>
       <div class="panel full-width-panel">
         <div class="section-head"><h2 data-i18n="heading.devices">Devices</h2></div>
         <table>
@@ -1493,7 +1636,7 @@
   <script>
     const LANDING_DASHBOARD_SNAPSHOT = null;
     const fmt = new Intl.NumberFormat();
-    const INSTALL_COMMAND = "npm install -g @renaissancemind/tokenflow@latest \u0026\u0026 tokenflow init";
+    const INSTALL_COMMAND = "npm install -g https://github.com/Renaissance-Mind/TokenFlow/releases/download/v0.2.93/renaissancemind-tokenflow-0.2.93.tgz \u0026\u0026 tokenflow init";
     const THEME_STORAGE_KEY = 'tokenflow.theme';
     const LANGUAGE_STORAGE_KEY = 'tokenflow.language';
     const DASHBOARD_LANGUAGES = [
@@ -1512,6 +1655,7 @@
         'login.signIn': 'Sign in',
         'control.shareKicker': 'Send',
         'control.share': 'Share',
+        'control.shareCards': 'Share homepage cards',
         'control.shareCopied': 'Copied',
         'control.shareFailed': 'Copy failed',
         'control.themeKicker': 'Theme',
@@ -1551,6 +1695,16 @@
         'chart.bar': 'Bar chart',
         'chart.pie': 'Pie chart',
         'heading.devices': 'Devices',
+        'heading.shareCards': 'Share cards',
+        'subtitle.shareCards': 'Embeddable cards for personal homepages & READMEs',
+        'card.sidebar.title': 'Sidebar card',
+        'card.sidebar.desc': 'Usage, sparkline, 16W heatmap, models & harnesses',
+        'card.compact.title': 'Compact rail',
+        'card.compact.desc': 'Tighter vertical layout for sticky sidebars',
+        'card.bento.title': 'Bento landscape',
+        'card.bento.desc': 'Wide overview with 20W heatmap for READMEs',
+        'card.badge.title': 'Mini badge',
+        'card.badge.desc': 'Compact bio card with rhythm bars & logos',
         'heading.agentsModels': 'Agents and models',
         'heading.apiKeys': 'API keys',
         'subtitle.localTime': 'local time',
@@ -1583,6 +1737,17 @@
         'embed.color': 'Color',
         'embed.metric': 'Metric',
         'embed.view': 'View',
+        'embed.layout': 'Layout',
+        'embed.theme': 'Theme',
+        'embed.cost': 'Cost',
+        'embed.show': 'Show',
+        'embed.hide': 'Hide',
+        'embed.light': 'Light',
+        'embed.dark': 'Dark',
+        'embed.layoutSidebar': 'Sidebar',
+        'embed.layoutCompact': 'Compact',
+        'embed.layoutBento': 'Bento',
+        'embed.layoutBadge': 'Badge',
         'embed.shareImage': 'Image',
         'embed.shareIframe': 'iframe',
         'embed.previousStyle': 'Previous style',
@@ -1766,6 +1931,7 @@
         'login.signIn': '登录',
         'control.shareKicker': '发送',
         'control.share': '分享',
+        'control.shareCards': '分享主页卡片',
         'control.shareCopied': '已复制',
         'control.shareFailed': '复制失败',
         'control.themeKicker': '明暗',
@@ -1805,6 +1971,16 @@
         'chart.bar': '柱状图',
         'chart.pie': '饼图',
         'heading.devices': '设备',
+        'heading.shareCards': '主页分享卡片',
+        'subtitle.shareCards': '适合个人主页竖栏与 GitHub README 嵌入的小组件',
+        'card.sidebar.title': '竖栏标准卡',
+        'card.sidebar.desc': '近期用量、走势、16 周热力图、模型与 Harness Logo',
+        'card.compact.title': '竖栏紧凑卡',
+        'card.compact.desc': '更克制的高度，适合固定侧栏首屏展示',
+        'card.bento.title': '宽版 Bento 卡',
+        'card.bento.desc': '横版总览 + 20 周热力图，适合主页横栏与 README',
+        'card.badge.title': '极简名片卡',
+        'card.badge.desc': '紧凑用量 + 节律条与品牌 Logo 徽章',
         'heading.agentsModels': 'Agent 与 Model',
         'heading.apiKeys': 'API Key',
         'subtitle.localTime': '本地时间',
@@ -1837,6 +2013,17 @@
         'embed.color': '颜色',
         'embed.metric': '指标',
         'embed.view': '视图',
+        'embed.layout': '版式',
+        'embed.theme': '主题',
+        'embed.cost': '金额',
+        'embed.show': '显示',
+        'embed.hide': '隐藏',
+        'embed.light': '亮色',
+        'embed.dark': '暗色',
+        'embed.layoutSidebar': '竖栏',
+        'embed.layoutCompact': '紧凑',
+        'embed.layoutBento': '宽卡',
+        'embed.layoutBadge': '名片',
         'embed.shareImage': '图片',
         'embed.shareIframe': 'iframe',
         'embed.previousStyle': '上一个样式',
@@ -3234,7 +3421,7 @@
       ru: { 'unit.perDayTokens': '≈ {value} / день', 'unit.cachedShare': '{value} из кэша', 'unit.reasoningShare': '{value} рассуждения', 'label.vsPreviousDays': 'к предыдущим {count} дням' }
     };
     Object.entries(DASHBOARD_I18N_CONTEXT).forEach(([language, entries]) => Object.assign(DASHBOARD_I18N[language], entries));
-    const DASHBOARD_ICON_PATHS = {"share":"\u003cpath d=\"M12 14.5V3.75\"/\u003e\u003cpath d=\"m7.75 8 4.25-4.25L16.25 8\"/\u003e\u003cpath d=\"M8.5 11.25H7a2.75 2.75 0 0 0-2.75 2.75v3.25A2.75 2.75 0 0 0 7 20h10a2.75 2.75 0 0 0 2.75-2.75V14A2.75 2.75 0 0 0 17 11.25h-1.5\"/\u003e","poster":"\u003cpath d=\"M12 3.5v9.75\"/\u003e\u003cpath d=\"m8 9.5 4 4 4-4\"/\u003e\u003cpath d=\"M4.75 15.5v1.75A2.75 2.75 0 0 0 7.5 20h9a2.75 2.75 0 0 0 2.75-2.75V15.5\"/\u003e","moon":"\u003cpath d=\"M19.25 14.6A7.75 7.75 0 0 1 9.4 4.75a7.75 7.75 0 1 0 9.85 9.85Z\"/\u003e","sun":"\u003ccircle cx=\"12\" cy=\"12\" r=\"3.75\"/\u003e\u003cpath d=\"M12 2.75v1.5M12 19.75v1.5M4.75 12h-1.5M20.75 12h-1.5M6.87 6.87 5.8 5.8M18.2 18.2l-1.07-1.07M6.87 17.13 5.8 18.2M18.2 5.8l-1.07 1.07\"/\u003e","globe":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"M3.75 12h16.5\"/\u003e\u003cpath d=\"M12 3.75c2.3 2.25 3.45 5 3.45 8.25S14.3 18 12 20.25C9.7 18 8.55 15.25 8.55 12S9.7 6 12 3.75Z\"/\u003e","logout":"\u003cpath d=\"M14.25 5.5V5A1.75 1.75 0 0 0 12.5 3.25h-6A1.75 1.75 0 0 0 4.75 5v14a1.75 1.75 0 0 0 1.75 1.75h6A1.75 1.75 0 0 0 14.25 19v-.5\"/\u003e\u003cpath d=\"M10 12h10.25\"/\u003e\u003cpath d=\"m17 8.75 3.25 3.25L17 15.25\"/\u003e","bars":"\u003cpath d=\"M5 20V13\"/\u003e\u003cpath d=\"M10 20V5\"/\u003e\u003cpath d=\"M15 20v-9\"/\u003e\u003cpath d=\"M20 20v-5.5\"/\u003e","donut":"\u003cpath d=\"M12 3.75a8.25 8.25 0 1 0 8.25 8.25\"/\u003e\u003cpath d=\"M12 3.75A8.25 8.25 0 0 1 20.25 12H12Z\"/\u003e\u003ccircle cx=\"12\" cy=\"12\" r=\"3.25\"/\u003e","close":"\u003cpath d=\"m6.5 6.5 11 11M17.5 6.5l-11 11\"/\u003e","chevronLeft":"\u003cpath d=\"m14.5 6-6 6 6 6\"/\u003e","chevronRight":"\u003cpath d=\"m9.5 6 6 6-6 6\"/\u003e","link":"\u003cpath d=\"M10.25 13.75a3.75 3.75 0 0 0 5.3 0l3-3a3.75 3.75 0 0 0-5.3-5.3l-.85.84\"/\u003e\u003cpath d=\"M13.75 10.25a3.75 3.75 0 0 0-5.3 0l-3 3a3.75 3.75 0 0 0 5.3 5.3l.84-.84\"/\u003e","markdown":"\u003cpath d=\"M4 16.5v-9l3.75 4.5 3.75-4.5v9\"/\u003e\u003cpath d=\"M17 7.5v9\"/\u003e\u003cpath d=\"m14 13.5 3 3 3-3\"/\u003e","code":"\u003cpath d=\"m8.5 7.5-4.5 4.5 4.5 4.5\"/\u003e\u003cpath d=\"m15.5 7.5 4.5 4.5-4.5 4.5\"/\u003e\u003cpath d=\"m13.25 5-2.5 14\"/\u003e","frame":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"m10 9 5 3-5 3Z\"/\u003e","image":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003ccircle cx=\"9.25\" cy=\"9.75\" r=\"1.5\"/\u003e\u003cpath d=\"m4.5 15.25 3.75-3 3.25 2.5 3.75-4 4.25 4\"/\u003e","download":"\u003cpath d=\"M12 4v11\"/\u003e\u003cpath d=\"m7.75 10.75 4.25 4.25 4.25-4.25\"/\u003e\u003cpath d=\"M5 19.75h14\"/\u003e","copy":"\u003cpath d=\"M8.75 8.75V6.5A2.75 2.75 0 0 1 11.5 3.75h6A2.75 2.75 0 0 1 20.25 6.5v6a2.75 2.75 0 0 1-2.75 2.75h-2.25\"/\u003e\u003cpath d=\"M3.75 11.5a2.75 2.75 0 0 1 2.75-2.75h6a2.75 2.75 0 0 1 2.75 2.75v6a2.75 2.75 0 0 1-2.75 2.75h-6a2.75 2.75 0 0 1-2.75-2.75Z\"/\u003e","check":"\u003cpath d=\"m5 12.5 4.5 4.5L19 7.5\"/\u003e","plus":"\u003cpath d=\"M12 5v14M5 12h14\"/\u003e","trash":"\u003cpath d=\"M4.75 6.75h14.5\"/\u003e\u003cpath d=\"M9.5 6.75V5a1.25 1.25 0 0 1 1.25-1.25h2.5A1.25 1.25 0 0 1 14.5 5v1.75\"/\u003e\u003cpath d=\"m6.5 6.75.85 11.6a2 2 0 0 0 2 1.9h5.3a2 2 0 0 0 2-1.9l.85-11.6\"/\u003e","revoke":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"m6.2 6.2 11.6 11.6\"/\u003e","calendar":"\u003ccircle cx=\"12\" cy=\"13\" r=\"7.25\"/\u003e\u003cpath d=\"M12 9.5V13l2.25 1.75\"/\u003e\u003cpath d=\"M8.25 3.75 5.5 6M15.75 3.75 18.5 6\"/\u003e","device":"\u003cpath d=\"M5.75 15.5V7.25A2.5 2.5 0 0 1 8.25 4.75h7.5a2.5 2.5 0 0 1 2.5 2.5v8.25\"/\u003e\u003cpath d=\"M3.5 18.25a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5l-.75-2.75H4.25Z\"/\u003e","agent":"\u003ccircle cx=\"12\" cy=\"12\" r=\"3.25\"/\u003e\u003cpath d=\"M12 3.5v2.25M12 18.25v2.25M3.5 12h2.25M18.25 12h2.25M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6\"/\u003e","model":"\u003cpath d=\"M12 3.75 19.25 8v8L12 20.25 4.75 16V8Z\"/\u003e\u003cpath d=\"M4.75 8 12 12.25 19.25 8\"/\u003e\u003cpath d=\"M12 12.25v8\"/\u003e","chevronDown":"\u003cpath d=\"m6.5 9.5 5.5 5.5 5.5-5.5\"/\u003e","arrow":"\u003cpath d=\"M4.5 12h14.5\"/\u003e\u003cpath d=\"m14 7 5 5-5 5\"/\u003e","alert":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"M12 7.75v5\"/\u003e\u003cpath d=\"M12 16.25h.01\"/\u003e"};
+    const DASHBOARD_ICON_PATHS = {"share":"\u003cpath d=\"M12 14.5V3.75\"/\u003e\u003cpath d=\"m7.75 8 4.25-4.25L16.25 8\"/\u003e\u003cpath d=\"M8.5 11.25H7a2.75 2.75 0 0 0-2.75 2.75v3.25A2.75 2.75 0 0 0 7 20h10a2.75 2.75 0 0 0 2.75-2.75V14A2.75 2.75 0 0 0 17 11.25h-1.5\"/\u003e","cards":"\u003crect x=\"3.75\" y=\"4.25\" width=\"7\" height=\"15.5\" rx=\"2\"/\u003e\u003crect x=\"13.25\" y=\"4.25\" width=\"7\" height=\"7\" rx=\"2\"/\u003e\u003crect x=\"13.25\" y=\"13.75\" width=\"7\" height=\"6\" rx=\"2\"/\u003e","poster":"\u003cpath d=\"M12 3.5v9.75\"/\u003e\u003cpath d=\"m8 9.5 4 4 4-4\"/\u003e\u003cpath d=\"M4.75 15.5v1.75A2.75 2.75 0 0 0 7.5 20h9a2.75 2.75 0 0 0 2.75-2.75V15.5\"/\u003e","moon":"\u003cpath d=\"M19.25 14.6A7.75 7.75 0 0 1 9.4 4.75a7.75 7.75 0 1 0 9.85 9.85Z\"/\u003e","sun":"\u003ccircle cx=\"12\" cy=\"12\" r=\"3.75\"/\u003e\u003cpath d=\"M12 2.75v1.5M12 19.75v1.5M4.75 12h-1.5M20.75 12h-1.5M6.87 6.87 5.8 5.8M18.2 18.2l-1.07-1.07M6.87 17.13 5.8 18.2M18.2 5.8l-1.07 1.07\"/\u003e","globe":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"M3.75 12h16.5\"/\u003e\u003cpath d=\"M12 3.75c2.3 2.25 3.45 5 3.45 8.25S14.3 18 12 20.25C9.7 18 8.55 15.25 8.55 12S9.7 6 12 3.75Z\"/\u003e","logout":"\u003cpath d=\"M14.25 5.5V5A1.75 1.75 0 0 0 12.5 3.25h-6A1.75 1.75 0 0 0 4.75 5v14a1.75 1.75 0 0 0 1.75 1.75h6A1.75 1.75 0 0 0 14.25 19v-.5\"/\u003e\u003cpath d=\"M10 12h10.25\"/\u003e\u003cpath d=\"m17 8.75 3.25 3.25L17 15.25\"/\u003e","bars":"\u003cpath d=\"M5 20V13\"/\u003e\u003cpath d=\"M10 20V5\"/\u003e\u003cpath d=\"M15 20v-9\"/\u003e\u003cpath d=\"M20 20v-5.5\"/\u003e","donut":"\u003cpath d=\"M12 3.75a8.25 8.25 0 1 0 8.25 8.25\"/\u003e\u003cpath d=\"M12 3.75A8.25 8.25 0 0 1 20.25 12H12Z\"/\u003e\u003ccircle cx=\"12\" cy=\"12\" r=\"3.25\"/\u003e","close":"\u003cpath d=\"m6.5 6.5 11 11M17.5 6.5l-11 11\"/\u003e","chevronLeft":"\u003cpath d=\"m14.5 6-6 6 6 6\"/\u003e","chevronRight":"\u003cpath d=\"m9.5 6 6 6-6 6\"/\u003e","link":"\u003cpath d=\"M10.25 13.75a3.75 3.75 0 0 0 5.3 0l3-3a3.75 3.75 0 0 0-5.3-5.3l-.85.84\"/\u003e\u003cpath d=\"M13.75 10.25a3.75 3.75 0 0 0-5.3 0l-3 3a3.75 3.75 0 0 0 5.3 5.3l.84-.84\"/\u003e","markdown":"\u003cpath d=\"M4 16.5v-9l3.75 4.5 3.75-4.5v9\"/\u003e\u003cpath d=\"M17 7.5v9\"/\u003e\u003cpath d=\"m14 13.5 3 3 3-3\"/\u003e","code":"\u003cpath d=\"m8.5 7.5-4.5 4.5 4.5 4.5\"/\u003e\u003cpath d=\"m15.5 7.5 4.5 4.5-4.5 4.5\"/\u003e\u003cpath d=\"m13.25 5-2.5 14\"/\u003e","frame":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"m10 9 5 3-5 3Z\"/\u003e","image":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003ccircle cx=\"9.25\" cy=\"9.75\" r=\"1.5\"/\u003e\u003cpath d=\"m4.5 15.25 3.75-3 3.25 2.5 3.75-4 4.25 4\"/\u003e","download":"\u003cpath d=\"M12 4v11\"/\u003e\u003cpath d=\"m7.75 10.75 4.25 4.25 4.25-4.25\"/\u003e\u003cpath d=\"M5 19.75h14\"/\u003e","copy":"\u003cpath d=\"M8.75 8.75V6.5A2.75 2.75 0 0 1 11.5 3.75h6A2.75 2.75 0 0 1 20.25 6.5v6a2.75 2.75 0 0 1-2.75 2.75h-2.25\"/\u003e\u003cpath d=\"M3.75 11.5a2.75 2.75 0 0 1 2.75-2.75h6a2.75 2.75 0 0 1 2.75 2.75v6a2.75 2.75 0 0 1-2.75 2.75h-6a2.75 2.75 0 0 1-2.75-2.75Z\"/\u003e","check":"\u003cpath d=\"m5 12.5 4.5 4.5L19 7.5\"/\u003e","plus":"\u003cpath d=\"M12 5v14M5 12h14\"/\u003e","trash":"\u003cpath d=\"M4.75 6.75h14.5\"/\u003e\u003cpath d=\"M9.5 6.75V5a1.25 1.25 0 0 1 1.25-1.25h2.5A1.25 1.25 0 0 1 14.5 5v1.75\"/\u003e\u003cpath d=\"m6.5 6.75.85 11.6a2 2 0 0 0 2 1.9h5.3a2 2 0 0 0 2-1.9l.85-11.6\"/\u003e","revoke":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"m6.2 6.2 11.6 11.6\"/\u003e","calendar":"\u003ccircle cx=\"12\" cy=\"13\" r=\"7.25\"/\u003e\u003cpath d=\"M12 9.5V13l2.25 1.75\"/\u003e\u003cpath d=\"M8.25 3.75 5.5 6M15.75 3.75 18.5 6\"/\u003e","device":"\u003cpath d=\"M5.75 15.5V7.25A2.5 2.5 0 0 1 8.25 4.75h7.5a2.5 2.5 0 0 1 2.5 2.5v8.25\"/\u003e\u003cpath d=\"M3.5 18.25a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5l-.75-2.75H4.25Z\"/\u003e","agent":"\u003ccircle cx=\"12\" cy=\"12\" r=\"3.25\"/\u003e\u003cpath d=\"M12 3.5v2.25M12 18.25v2.25M3.5 12h2.25M18.25 12h2.25M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6\"/\u003e","model":"\u003cpath d=\"M12 3.75 19.25 8v8L12 20.25 4.75 16V8Z\"/\u003e\u003cpath d=\"M4.75 8 12 12.25 19.25 8\"/\u003e\u003cpath d=\"M12 12.25v8\"/\u003e","chevronDown":"\u003cpath d=\"m6.5 9.5 5.5 5.5 5.5-5.5\"/\u003e","arrow":"\u003cpath d=\"M4.5 12h14.5\"/\u003e\u003cpath d=\"m14 7 5 5-5 5\"/\u003e","alert":"\u003ccircle cx=\"12\" cy=\"12\" r=\"8.25\"/\u003e\u003cpath d=\"M12 7.75v5\"/\u003e\u003cpath d=\"M12 16.25h.01\"/\u003e"};
     function icon(name, className = 'icon') {
       return '<svg class="' + className + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (DASHBOARD_ICON_PATHS[name] || '') + '</svg>';
     }
@@ -3286,9 +3473,23 @@
       heatmap: { width: 940, height: 320 },
       trend: { width: 760, height: 440 },
       summary: { width: 760, height: 280 },
-      stat: { width: 360, height: 180 }
+      stat: { width: 360, height: 180 },
+      profile: { width: 316, height: 704 }
+    };
+    const PROFILE_VARIANT_SIZES = {
+      sidebar: { width: 316, height: 704 },
+      compact: { width: 316, height: 612 },
+      bento: { width: 680, height: 316 },
+      badge: { width: 360, height: 184 }
     };
     const MODULE_SHARE_STYLES = {
+      profile: [
+        { name: 'Sidebar', note: '316×704 · light', accent: '#2a78d6', config: { variant: 'sidebar', theme: 'light', color: '#2a78d6', width: 316, height: 704, days: 30, showCost: true } },
+        { name: 'Dark rail', note: '316×704 · dark', accent: '#121417', config: { variant: 'sidebar', theme: 'dark', color: '#3987e5', width: 316, height: 704, days: 30, showCost: true } },
+        { name: 'Compact', note: '316×612 · teal', accent: '#0f766e', config: { variant: 'compact', theme: 'light', color: '#0f766e', width: 316, height: 612, days: 30, showCost: true } },
+        { name: 'Bento', note: '680×316 · README', accent: '#3186ff', config: { variant: 'bento', theme: 'dark', color: '#2a78d6', width: 680, height: 316, days: 30, showCost: true } },
+        { name: 'Badge', note: '360×184 · mini', accent: '#1baf7a', config: { variant: 'badge', theme: 'light', color: '#2da44e', width: 360, height: 184, days: 30, showCost: true } }
+      ],
       heatmap: [
         { name: 'Flow', note: 'Apple · compact', accent: '#14b8a6', config: { style: 'apple', variant: 'compact', color: '#14b8a6', width: 940, height: 320, days: 365 } },
         { name: 'Ocean', note: 'Calendar · blue', accent: '#2563eb', config: { style: 'ocean', variant: 'calendar', color: '#2563eb', width: 940, height: 320, days: 365 } },
@@ -5538,6 +5739,17 @@
         config.stat = module.dataset.embedStat || 'total_tokens';
         config.days = relativeDashboardDays();
       }
+      if (widget === 'profile') {
+        const variant = module.dataset.embedVariant || 'sidebar';
+        const vSize = PROFILE_VARIANT_SIZES[variant] || PROFILE_VARIANT_SIZES.sidebar;
+        config.variant = variant;
+        config.theme = module.dataset.embedTheme || (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+        config.color = module.dataset.embedColor || (variant === 'compact' ? '#0f766e' : variant === 'badge' ? '#2da44e' : '#2a78d6');
+        config.showCost = module.dataset.embedShowCost !== '0';
+        config.days = numberAttribute(module.dataset.embedDays, 30);
+        config.width = numberAttribute(module.dataset.embedWidth, vSize.width);
+        config.height = numberAttribute(module.dataset.embedHeight, vSize.height);
+      }
       return { module, config };
     }
     function chartParamsFromConfig(config) {
@@ -5581,6 +5793,12 @@
         params.set('days', String(config.days || relativeDashboardDays()));
         return params;
       }
+      if (config.widget === 'profile') {
+        const params = filterParams();
+        params.delete('from');
+        params.set('days', String(config.days || 30));
+        return params;
+      }
       if (config.widget === 'trend') return trendParams(config.metric, config.days);
       return heatmapParams(config.days || HEATMAP_DAYS);
     }
@@ -5592,6 +5810,12 @@
         params.set('view', config.view || 'daily');
         if (config.color) params.set('color', config.color);
       }
+      if (config.widget === 'profile') {
+        params.set('variant', config.variant || 'sidebar');
+        params.set('theme', config.theme === 'dark' ? 'dark' : 'light');
+        if (config.color) params.set('color', config.color);
+        if (config.showCost === false) params.set('show_cost', '0');
+      }
       if (config.widget === 'stat') {
         params.set('stat', config.stat || 'total_tokens');
       }
@@ -5599,6 +5823,7 @@
       params.set('height', String(config.height || 260));
     }
     function widgetLabel(widget) {
+      if (widget === 'profile') return 'TokenFlow card';
       if (widget === 'summary') return 'TokenFlow summary';
       if (widget === 'stat') return 'TokenFlow stat';
       if (widget === 'trend') return 'TokenFlow trend';
@@ -5667,7 +5892,7 @@
       const popover = document.getElementById('moduleSharePopover');
       if (!popover || popover.hidden) return;
       const target = event.target;
-      if (popover.contains(target) || (target.closest && target.closest('.module-share-trigger'))) return;
+      if (popover.contains(target) || (target.closest && target.closest('.module-share-trigger, .widget-share-trigger, .share-card-tile'))) return;
       closeModuleSharePopover();
     }
     function handleModuleShareKeydown(event) {
@@ -5709,19 +5934,34 @@
         + '</button>';
     }
     function moduleShareControlsHtml(config) {
-      const controls = [
+      const controls = [];
+      if (config.widget === 'profile') {
+        controls.push(moduleShareChoiceControl(t('embed.layout'), [
+          { value: 'sidebar', label: t('embed.layoutSidebar') },
+          { value: 'compact', label: t('embed.layoutCompact') },
+          { value: 'bento', label: t('embed.layoutBento') },
+          { value: 'badge', label: t('embed.layoutBadge') }
+        ], config.variant || 'sidebar', 'setModuleShareVariant'));
+        controls.push(moduleShareChoiceControl(t('embed.theme'), [
+          { value: 'light', label: t('embed.light') },
+          { value: 'dark', label: t('embed.dark') }
+        ], config.theme || 'light', 'setModuleShareTheme'));
+      }
+      controls.push(
         moduleShareDimensionControl('width', t('embed.width'), numberAttribute(config.width, defaultModuleShareSize(config).width), 220, 1600, 20),
         moduleShareDimensionControl('height', t('embed.height'), numberAttribute(config.height, defaultModuleShareSize(config).height), 120, 1200, 10)
-      ];
+      );
       if (moduleShareSupportsDays(config)) controls.push(moduleShareChoiceControl(t('embed.range'), moduleShareDayChoices(config), config.days || 30, 'setModuleShareDays'));
       if (moduleShareSupportsMetric(config)) controls.push(moduleShareChoiceControl(t('embed.metric'), [{ value: 'tokens', label: t('action.tokens') }, { value: 'cost', label: t('action.cost') }], config.metric || 'tokens', 'setModuleShareMetric'));
+      if (config.widget === 'profile') controls.push(moduleShareChoiceControl(t('embed.cost'), [{ value: '1', label: t('embed.show') }, { value: '0', label: t('embed.hide') }], config.showCost === false ? '0' : '1', 'setModuleShareShowCost'));
       if (config.widget === 'heatmap') controls.push(moduleShareChoiceControl(t('embed.view'), [{ value: 'daily', label: t('action.daily') }, { value: 'weekly', label: t('action.weekly') }, { value: 'cumulative', label: t('action.cumulative') }], config.view || 'daily', 'setModuleShareView'));
       if (config.chart === 'hourProfile') controls.push(moduleShareChoiceControl(t('embed.view'), [{ value: 'average', label: t('action.average') }, { value: 'total', label: t('action.total') }], config.view || 'average', 'setModuleShareView'));
-      if (config.widget === 'heatmap') controls.push(moduleShareColorControl(config.color || '#14b8a6'));
+      if (config.widget === 'heatmap' || config.widget === 'profile') controls.push(moduleShareColorControl(config.color || (config.widget === 'profile' ? '#2a78d6' : '#14b8a6')));
       return controls.join('');
     }
     function defaultModuleShareSize(config) {
       if (config.chart) return { width: config.chart === 'hourProfile' || config.chart === 'punchCard' ? 620 : 560, height: 320 };
+      if (config.widget === 'profile') return PROFILE_VARIANT_SIZES[config.variant] || PROFILE_VARIANT_SIZES.sidebar;
       const fallback = EMBED_MODULES[config.widget] || EMBED_MODULES.heatmap;
       return fallback;
     }
@@ -5748,13 +5988,13 @@
       return '<div class="share-control"><div class="share-control-label">' + escapeHtml(t('embed.color')) + '</div><div class="share-color-row"><div class="share-swatch-row">' + swatches + '</div><input type="color" value="' + escapeAttribute(activeColor) + '" aria-label="' + escapeAttribute(t('embed.color')) + '" onchange="setModuleShareColor(this.value)"></div></div>';
     }
     function moduleShareDayChoices(config) {
-      const maxDays = config.chart === 'hourProfile' || config.chart === 'punchCard' ? 90 : 365;
+      const maxDays = config.chart === 'hourProfile' || config.chart === 'punchCard' || config.widget === 'profile' ? 90 : 365;
       const choices = MODULE_SHARE_DAYS.filter(days => days <= maxDays);
       if (config.days && config.days <= maxDays && !choices.includes(config.days)) choices.push(config.days);
       return choices.sort((a, b) => a - b).map(days => ({ value: days, label: days === 365 ? '1Y' : days + 'D' }));
     }
     function moduleShareSupportsDays(config) {
-      return Boolean(config.days || config.widget === 'summary' || config.widget === 'stat' || config.widget === 'trend' || config.widget === 'heatmap' || config.chart);
+      return Boolean(config.days || config.widget === 'summary' || config.widget === 'stat' || config.widget === 'trend' || config.widget === 'heatmap' || config.widget === 'profile' || config.chart);
     }
     function moduleShareSupportsMetric(config) {
       return config.widget === 'heatmap' || config.widget === 'trend' || config.chart === 'hourProfile' || config.chart === 'punchCard';
@@ -5803,9 +6043,30 @@
       moduleShareState.config.color = value;
       renderModuleSharePopover();
     }
+    function setModuleShareVariant(value) {
+      if (!moduleShareState) return;
+      const size = PROFILE_VARIANT_SIZES[value] || PROFILE_VARIANT_SIZES.sidebar;
+      moduleShareState.config.variant = value;
+      moduleShareState.config.width = size.width;
+      moduleShareState.config.height = size.height;
+      renderModuleSharePopover();
+      positionModuleSharePopover();
+    }
+    function setModuleShareTheme(value) {
+      if (!moduleShareState) return;
+      moduleShareState.config.theme = value === 'dark' ? 'dark' : 'light';
+      renderModuleSharePopover();
+    }
+    function setModuleShareShowCost(value) {
+      if (!moduleShareState) return;
+      moduleShareState.config.showCost = value !== '0';
+      renderModuleSharePopover();
+    }
     const STAT_LABEL_KEYS = { total_tokens: 'metric.totalTokens', cost_usd: 'metric.costUsd', input_tokens: 'metric.totalInput', output_tokens: 'metric.output', cached_input: 'label.cachedInput' };
+    const PROFILE_VARIANT_LABEL_KEYS = { sidebar: 'card.sidebar.title', compact: 'card.compact.title', bento: 'card.bento.title', badge: 'card.badge.title' };
     function moduleShareTitle(config) {
       if (config.chart) return config.title || 'TokenFlow chart';
+      if (config.widget === 'profile') return t(PROFILE_VARIANT_LABEL_KEYS[config.variant] || 'card.sidebar.title');
       if (config.widget === 'stat') return widgetLabel(config.widget) + ' · ' + t(STAT_LABEL_KEYS[config.stat] || 'metric.totalTokens');
       return widgetLabel(config.widget);
     }
@@ -5830,6 +6091,8 @@
       const image = document.getElementById('moduleSharePreview');
       const state = document.getElementById('moduleSharePreviewState');
       if (!frame || !image || !state) return;
+      const previewSize = defaultModuleShareSize(moduleShareState.config);
+      frame.classList.toggle('is-tall', numberAttribute(moduleShareState.config.height, previewSize.height) > numberAttribute(moduleShareState.config.width, previewSize.width));
       if (snapshotMode) {
         frame.classList.remove('is-loading');
         frame.classList.add('is-error');
