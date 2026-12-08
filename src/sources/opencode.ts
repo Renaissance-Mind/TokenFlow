@@ -2,7 +2,7 @@ import { normalizeAgentModelForUsage } from "../pricing.js";
 import { toUtcHalfHourStart } from "../time.js";
 import type { UsageEvent } from "../types.js";
 import { applyTotalTokenFallback } from "../token-totals.js";
-import { optionalDecimalString } from "./ccusage-common.js";
+import { isRecord, optionalDecimalString } from "./ccusage-common.js";
 import { reportSourceIssue } from "../source-input.js";
 
 export interface OpenCodeMessageRow {
@@ -10,6 +10,7 @@ export interface OpenCodeMessageRow {
   session_id: string;
   time_created?: number;
   data: string;
+  native_session_links?: string | null;
   aggregate?: boolean;
   v2?: boolean;
   kind?: "assistant" | "compaction";
@@ -44,12 +45,9 @@ export function parseOpenCodeMessageRow(row: OpenCodeMessageRow, sourcePath = "o
   const modelRef = objectField(value, "model");
   const rawModel = stringField(modelRef?.id) || stringField(modelRef?.modelID) || stringField(value.modelID) || stringField(value.model) || "unknown";
   const provider = stringField(modelRef?.providerID) || stringField(value.providerID);
-  const nativeSession = row.v2 && provider === "claude-agent" && Array.isArray(value.content)
-    ? value.content.flatMap(part => {
-        if (!part || typeof part !== "object" || Array.isArray(part)) return [];
-        const native = objectField(part as Record<string, unknown>, "native");
-        return typeof native?.sessionID === "string" && native.sessionID.trim() ? [native.sessionID.trim()] : [];
-      })[0] : undefined;
+  const nativeSession = row.v2 && provider === "claude-agent"
+    ? nativeClaudeSession(value.content, row.native_session_links)
+    : undefined;
   const model = normalizeAgentModelForUsage(
     "opencode",
     provider ? `${provider}/${rawModel}` : rawModel,
@@ -67,6 +65,24 @@ export function parseOpenCodeMessageRow(row: OpenCodeMessageRow, sourcePath = "o
     ...totals,
     ...(Number(value.cost) > 0 ? { recordedCostUsd: optionalDecimalString(value.cost) } : {}),
   };
+}
+
+function nativeClaudeSession(content: unknown, partLinks: string | null | undefined): string | undefined {
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      if (!isRecord(part)) continue;
+      const native = objectField(part, "native");
+      const id = stringField(native?.sessionID)?.trim();
+      if (id) return id;
+    }
+  }
+  const candidates: unknown = partLinks ? JSON.parse(partLinks) : null;
+  if (!Array.isArray(candidates)) return undefined;
+  for (const value of candidates) {
+    const id = stringField(value)?.trim();
+    if (id) return id;
+  }
+  return undefined;
 }
 
 function objectField(value: Record<string, unknown>, key: string): Record<string, unknown> | null {

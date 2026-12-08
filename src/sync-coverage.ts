@@ -41,7 +41,7 @@ export async function writeCoverageState(state: CoverageState, home?: string): P
   await fs.rename(tmp, file);
 }
 
-export async function collectCoverage(events: UsageEvent[], scannedFiles: string[], previous: CoverageState, pricing: PricingProfile[] = [], home?: string): Promise<Coverage[]> {
+export async function collectCoverage(events: UsageEvent[], scannedFiles: string[], previous: CoverageState, pricing: PricingProfile[] = [], home?: string, sourceRevisions?: ReadonlyMap<string, number>): Promise<Coverage[]> {
   const sources = new Map<string, SourceProof>();
   const priorSources = new Map(previous.scopes.flatMap(scope => scope.sources).map(source => [source.id, source]));
   const proofFile = path.join(tokenUsageDir(home), "sync-source-proofs.json");
@@ -95,10 +95,10 @@ export async function collectCoverage(events: UsageEvent[], scannedFiles: string
   const tmp = `${proofFile}.${process.pid}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(next), { mode: 0o600 });
   await fs.rename(tmp, proofFile);
-  return coverageFromSources(events, sources, previous, pricing);
+  return coverageFromSources(events, sources, previous, pricing, sourceRevisions);
 }
 
-export function coverageFromSources(events: UsageEvent[], sources: Map<string, SourceProof>, previous: CoverageState, pricing: PricingProfile[] = []): Coverage[] {
+export function coverageFromSources(events: UsageEvent[], sources: Map<string, SourceProof>, previous: CoverageState, pricing: PricingProfile[] = [], sourceRevisions?: ReadonlyMap<string, number>): Coverage[] {
   const scopes = new Map<string, { agent: string; day: string; ids: Set<string>; unknown: boolean }>();
   const get = (agent: string, day: string) => {
     const key = coverageKey({ agent, day });
@@ -121,7 +121,7 @@ export function coverageFromSources(events: UsageEvent[], sources: Map<string, S
     if (sources.has(id)) scope.ids.add(id); else scope.unknown = true;
   }
   return [...scopes.values()].filter(scope => !scope.unknown && scope.ids.size).map(scope => {
-    const revision = unchangedSourceRevisions.get(scope.agent) ?? 3;
+    const revision = sourceRevisions?.get(scope.agent) ?? unchangedSourceRevisions.get(scope.agent) ?? 3;
     return {
       agent: scope.agent, day: scope.day, revision,
       sources: [...scope.ids].sort().map(id => ({ ...sources.get(id)!, revision,

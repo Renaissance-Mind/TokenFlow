@@ -29,6 +29,8 @@ describe("source contribution coverage", () => {
       expect(appended[0].sources[0].prefix_digest).toBe(first[0].sources[0].digest);
       const zero = await collectCoverage([], [file], state, [], home);
       expect(zero[0].sources[0].daily).toEqual([]);
+      const revised = await collectCoverage([], [file], { ...state, scopes: [{ ...first[0], agent: "omp" }] }, [], home, new Map([["omp", 4]]));
+      expect(revised).toMatchObject([{ agent: "omp", revision: 4, sources: [{ revision: 4, daily: [] }] }]);
       await fs.writeFile(file, "different longer logs\n");
       const rewritten = await collectCoverage([event(file, 20)], [file], state, [], home);
       expect(rewritten[0].sources[0].prefix_digest).not.toBe(first[0].sources[0].digest);

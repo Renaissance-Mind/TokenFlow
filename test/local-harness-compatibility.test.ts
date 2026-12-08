@@ -227,6 +227,37 @@ describe("local harness compatibility", () => {
     await expect(collectPiStores(home, [defaultRoot])).rejects.toThrow("Overlapping");
   });
 
+  it.each(["header", "legacy", "invalid"])("handles Oh My Pi full-file forks with %s cost reset boundaries", async (marker) => {
+    const home = await root();
+    const dir = path.join(home, "pi-sessions");
+    const title = { type: "title", v: 1, title: "fork", updatedAt: "2026-01-01T10:00:00Z", pad: "        " };
+    const timestamp = "2026-01-01T10:00:05Z";
+    const forkTime = "2026-01-01T11:00:00Z";
+    const entry = (id: string, parentId: string, time: string, input: number, cost: number) => ({
+      type: "message", id, parentId, timestamp: time,
+      message: { role: "assistant", model: "gpt-5", usage: { input, output: 10, cacheRead: 20, cacheWrite: 3, totalTokens: input + 33, cost: { total: cost } } },
+    });
+    const user = { type: "message", id: "u1", timestamp, message: { role: "user", content: "request" } };
+    const parent = { type: "session", id: "parent", version: 3, timestamp };
+    const abandoned = entry("a1", user.id, timestamp, 1000, 0.25);
+    const active = entry("a2", user.id, "2026-01-01T10:00:06Z", 500, 0.1);
+    await put(path.join(dir, "--work--", "2026-01-01T10-00-00-000Z_parent.jsonl"), jsonl(title, parent, user, abandoned, active));
+    const boundary = { type: "custom", customType: "tan-fork-boundary", id: "boundary", parentId: "a2", timestamp: forkTime };
+    const through = marker === "legacy" ? {} : { inheritedThroughEntryId: marker === "invalid" ? "absent" : "a2" };
+    await put(path.join(dir, "--other--", "2026-01-01T11-00-00-000Z_child.jsonl"), jsonl(
+      title,
+      { ...parent, id: "child", parentSession: "parent", timestamp: forkTime, ...through },
+      user,
+      entry("a1", user.id, timestamp, 1000, 0),
+      entry("a2", user.id, active.timestamp, 500, 0),
+      boundary,
+      entry("own", "boundary", "2026-01-01T11:01:00Z", 200, 0.05),
+    ));
+    const { events } = await collectPiStores(home, [dir]);
+    expect(events.filter(event => event.sessionId === "parent").map(event => event.inputTokens)).toEqual([1000, 500]);
+    expect(events.filter(event => event.sessionId === "child").map(event => event.inputTokens)).toEqual(marker === "invalid" ? [1000, 500, 200] : [200]);
+  });
+
   it("accepts a ZCode legacy ledger without optional fields and leaves incompatible schemas alone", async () => {
     const home = await root(); const dir = path.join(home, "zcode/cli/db"); await fs.mkdir(dir, { recursive: true });
     sqlite(path.join(dir, "db.sqlite"), `CREATE TABLE session(id TEXT,directory TEXT); CREATE TABLE model_usage(id TEXT,session_id TEXT,started_at INTEGER,model_id TEXT,status TEXT,input_tokens INTEGER,output_tokens INTEGER);

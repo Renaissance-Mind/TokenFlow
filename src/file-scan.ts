@@ -55,6 +55,7 @@ export interface SourceStatus {
 export interface CollectionResult {
   revision?: string;
   scannedFiles?: string[];
+  sourceAccountingRevisions?: ReadonlyMap<string, number>;
   events: UsageEvent[];
   pricingProfiles: PricingProfile[];
   sources: SourceStatus[];
@@ -253,6 +254,7 @@ async function collectUsage(
     return {
       events: dedupeTranscriptEvents(events),
       pricingProfiles: [],
+      sourceAccountingRevisions: new Map([["opencode", 4], ...piStores.sources.map(({ agent }) => [agent, 4] as const)]),
       sources: applySourceIssues([
         ...additional.map((source) => source.source),
         ...piStores.sources.filter((source) => source.agent !== "pi"),
@@ -629,8 +631,12 @@ async function readOpenCodeDbRows(dbPath: string): Promise<OpenCodeMessageRow[]>
   const v2 = await tableColumns(dbPath, "session_message");
   const sessions = await tableColumns(dbPath, "session_v2");
   if (["id", "session_id", "data", "type"].every((column) => v2.has(column))) {
+    const parts = await tableColumns(dbPath, "session_part");
+    const hasPartLinks = ["message_id", "ordinal", "data"].every(column => parts.has(column));
     const messages = await sqliteRows<OpenCodeMessageRow & { type: string; seq?: number }>(dbPath,
-      `SELECT id,session_id,data,type,${v2.has("seq") ? "seq" : "NULL AS seq"},${v2.has("time_created") ? "time_created" : "NULL AS time_created"} FROM session_message;`);
+      `SELECT m.id,m.session_id,m.data,m.type,${v2.has("seq") ? "m.seq" : "NULL AS seq"},
+        ${v2.has("time_created") ? "m.time_created" : "NULL AS time_created"},
+        ${hasPartLinks ? openCodePartLinksQuery() : "NULL"} AS native_session_links FROM session_message AS m;`);
     const cutoffs = new Map<string, number>();
     if (v2.has("seq") && ["id", "fork_session_id", "fork_boundary"].every((column) => sessions.has(column))) {
       for (const fork of await sqliteRows<{ id: string; fork_session_id: string; fork_boundary: string }>(dbPath,
@@ -663,6 +669,18 @@ async function readOpenCodeDbRows(dbPath: string): Promise<OpenCodeMessageRow[]>
     }
   }
   return rows;
+}
+
+function openCodePartLinksQuery(): string {
+  return `CASE WHEN m.type IN ('assistant', 'compaction') AND
+    (CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.model.providerID') = 'claude-agent'
+      OR json_extract(m.data, '$.providerID') = 'claude-agent' END)
+    THEN (
+      SELECT json_group_array(link) FROM (
+        SELECT CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.native.sessionID') END AS link
+        FROM session_part AS p WHERE p.message_id = m.id ORDER BY p.ordinal
+      ) WHERE typeof(link) = 'text'
+    ) END`;
 }
 
 async function readOpenCodeMessageFile(filePath: string): Promise<OpenCodeMessageRow | null> {

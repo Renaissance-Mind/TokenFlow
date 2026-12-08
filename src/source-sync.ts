@@ -160,7 +160,9 @@ export async function syncSourceUsage(input: SyncInput): Promise<{ accepted: num
 
   const pending = await readPending(file, destination);
   if (pending) await deliver(pending);
-  const coverage = await collectCoverage(collection.events, scannedFiles, currentCoverage(), input.pricing, input.home);
+  const coverage = await collectCoverage(
+    collection.events, scannedFiles, currentCoverage(), input.pricing, input.home, collection.sourceAccountingRevisions,
+  );
   for (const batch of changedBatches(destination, deviceName, input.buckets, coverage, receipts)) {
     await input.checkAuthorization();
     await savePending(file, batch);

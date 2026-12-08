@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   baseTotalsFromRecord,
+  isRecord,
   makeUsageEvent,
   optionalDecimalString,
   parseJsonlWithParser,
@@ -206,86 +207,41 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
       const sources = [];
       for (const store of planned) {
         const files = store.files;
-        const sessions = new Map<
-          string,
-          {
-            events: UsageEvent[];
-            replay: UsageEvent[] | null;
-            parent?: string;
-            time?: string;
-          }
-        >();
+        const sessions = new Map<string, PiSession>();
         for (const file of files) {
-          const session = await scanFile(file, () => cachedSource("pi", [file], async () => {
-            type SessionState = { parser: unknown; links: Array<{ id?: string; parentId?: string }>; parent?: string; time?: string };
-            const create = (saved?: unknown): CheckpointParser => {
-              const checkpoint = saved as SessionState | undefined;
-              const parser = createPiJsonlParser({ sourcePath: file, agent: store.name as AgentSource }, checkpoint?.parser);
-              const links = checkpoint?.links || [];
-              let parent = checkpoint?.parent, time = checkpoint?.time;
-              return {
-                pushLine(line) {
-                  const row = JSON.parse(line) as Record<string, unknown>;
-                  if (row.type === "session") {
-                    if (typeof row.parentSession === "string") parent = path.resolve(path.dirname(file), row.parentSession.replace(/^~(?=\/|$)/, home));
-                    time = timestampFromValue(row.timestamp) || undefined;
-                  } else links.push({ id: stringField(row, "id") || undefined, parentId: stringField(row, "parentId") || undefined });
-                  parser.pushLine(line);
-                },
-                finish: () => parser.finish(),
-                snapshot: () => ({ parser: parser.snapshot!(), links, parent, time }),
-              };
-            };
-            const result = await readIncrementalJsonl(file, create, [store.name, home]);
-            const state = result.state as SessionState;
-            return { events: result.events, replay: piReplayPath(result.events, state.links), parent: state.parent, time: state.time };
-          }, [store.name, home]));
+          const session = await scanFile(file, () => cachedSource(
+            "pi", [file], () => readPiSession(file, store.name as AgentSource), store.name,
+          ));
           sessions.set(path.resolve(file), session);
         }
+        const parents = piParents(sessions, home);
         const seen = new Map<string, number>();
-        const key = (event: UsageEvent) =>
-          [
-            event.timestamp,
-            event.model,
-            event.inputTokens,
-            outputTokensForReplay(event),
-            event.cachedInputTokens,
-            event.cacheCreationTokens,
-            event.totalTokens,
-            event.recordedCostUsd,
-          ].join("|");
         for (const [file, session] of sessions) {
           const ancestry = new Set([file]);
-          let ancestor = session.parent;
+          let ancestor = parents.get(file);
           let valid = session.replay !== null;
-          while (ancestor) {
+          while (ancestor !== undefined) {
             if (
+              ancestor === null ||
               ancestry.has(ancestor) ||
-              !sessions.has(ancestor) ||
               sessions.get(ancestor)?.replay === null
             ) {
               valid = false;
               break;
             }
             ancestry.add(ancestor);
-            ancestor = sessions.get(ancestor)?.parent;
+            ancestor = parents.get(ancestor);
           }
-          const prefix =
-            valid && session.parent && session.time
-              ? sessions
-                  .get(session.parent)
-                  ?.replay?.filter(
-                    (event) => event.timestamp <= session.time!,
-                  ) || []
-              : [];
-          let index = 0;
-          for (const event of session.events) {
-            if (prefix[index] && key(event) === key(prefix[index])) {
-              index++;
-              continue;
-            }
-            index = prefix.length;
-            const identity = `${event.sessionId}|${key(event)}`;
+          const parentFile = parents.get(file);
+          const parent = valid && parentFile ? sessions.get(parentFile) : undefined;
+          const forkAt = session.header?.timestamp;
+          let copied = 0;
+          if (parent?.replay && forkAt) {
+            copied = piReplayPrefix(session, parent.replay, forkAt);
+            if (parent.replay !== parent.events) copied = Math.max(copied, piReplayPrefix(session, parent.events, forkAt));
+          }
+          for (const event of session.events.slice(copied)) {
+            const identity = `${event.sessionId}|${piUsageKey(event)}|${event.recordedCostUsd ?? ""}`;
             const previous = seen.get(identity);
             if (previous === undefined) {
               seen.set(identity, events.length);
@@ -307,9 +263,113 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
   };
 }
 
+interface PiEntryLink {
+  id?: string;
+  parentId?: string;
+}
+
+interface PiSessionHeader {
+  id: string | null;
+  parent: string | null;
+  timestamp: string | null;
+  inheritedThrough: string | null;
+}
+
+interface PiReplayState {
+  parser?: unknown;
+  leading: boolean;
+  links: PiEntryLink[];
+  header?: PiSessionHeader;
+  inherited?: number;
+  legacyBoundary?: number;
+}
+
+interface PiSession {
+  events: UsageEvent[];
+  replay: UsageEvent[] | null;
+  header?: PiSessionHeader;
+  inherited: number;
+}
+
+async function readPiSession(file: string, agent: AgentSource): Promise<PiSession> {
+  const create = (saved?: unknown): CheckpointParser => {
+    const state: PiReplayState = (saved as PiReplayState | undefined) ?? { leading: true, links: [] };
+    const parser = createPiJsonlParser({ sourcePath: file, agent }, state.parser);
+    return {
+      pushLine(line) {
+        const row: unknown = JSON.parse(line);
+        if (!isRecord(row) || row.type === "title") return;
+        if (state.leading && row.type === "session") {
+          state.header = {
+            id: stringField(row, "id"),
+            parent: stringField(row, "parentSession"),
+            timestamp: timestampFromValue(row.timestamp),
+            inheritedThrough: stringField(row, "inheritedThroughEntryId"),
+          };
+        }
+        state.leading = false;
+        parser.pushLine(line);
+        if (row.type === "session") return;
+        const id = stringField(row, "id") ?? undefined;
+        state.links.push({ id, parentId: stringField(row, "parentId") ?? undefined });
+        if (id && id === state.header?.inheritedThrough && state.inherited === undefined) {
+          state.inherited = parser.finish().length;
+        }
+        if (row.type === "custom" && row.customType === "tan-fork-boundary") {
+          state.legacyBoundary = parser.finish().length;
+        }
+      },
+      finish: () => parser.finish(),
+      snapshot: () => ({ ...state, parser: parser.snapshot?.() }),
+    };
+  };
+  const { events, state } = await readIncrementalJsonl(file, create, agent);
+  const { header, links, inherited, legacyBoundary } = state as PiReplayState;
+  return {
+    events,
+    replay: piReplayPath(events, links),
+    header,
+    inherited: (header?.inheritedThrough ? inherited : legacyBoundary) ?? 0,
+  };
+}
+
+function piParents(sessions: ReadonlyMap<string, PiSession>, home: string): Map<string, string | null> {
+  const byId = new Map<string, string | null>();
+  for (const [file, session] of sessions) {
+    const id = session.header?.id;
+    if (id) byId.set(id, byId.has(id) ? null : file);
+  }
+  const parents = new Map<string, string | null>();
+  for (const [file, session] of sessions) {
+    const parent = session.header?.parent;
+    if (!parent) continue;
+    const resolved = path.resolve(path.dirname(file), parent.replace(/^~(?=\/|$)/, home));
+    const id = /^[^/\\]+$/.test(parent) ? byId.get(parent) : undefined;
+    parents.set(file, sessions.has(resolved) ? resolved : id ?? null);
+  }
+  return parents;
+}
+
+function piReplayPrefix(session: PiSession, candidate: UsageEvent[], forkAt: string): number {
+  let copied = 0;
+  for (const original of candidate) {
+    if (original.timestamp > forkAt) continue;
+    const copy = session.events[copied];
+    if (!copy || piUsageKey(copy) !== piUsageKey(original)) break;
+    if (copied >= session.inherited && copy.recordedCostUsd !== original.recordedCostUsd) break;
+    copied++;
+  }
+  return copied;
+}
+
+function piUsageKey(event: UsageEvent): string {
+  return [event.timestamp, event.model, event.inputTokens, outputTokensForReplay(event),
+    event.cachedInputTokens, event.cacheCreationTokens, event.totalTokens].join("|");
+}
+
 function piReplayPath(
   events: UsageEvent[],
-  links: Array<{ id?: string; parentId?: string }>,
+  links: PiEntryLink[],
 ): UsageEvent[] | null {
   if (links.every((link) => !link.id && !link.parentId)) return events;
   const parents = new Map<string, string | undefined>();
