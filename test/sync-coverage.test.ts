@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
+import { tokenUsageDir } from "../src/config.js";
 import { ACCOUNTING_REVISION, collectCoverage, coverageFingerprint } from "../src/sync-coverage.js";
 import type { UsageEvent } from "../src/types.js";
 
@@ -24,6 +25,10 @@ describe("source contribution coverage", () => {
       const unchanged = await collectCoverage([event(file, 100)], [file], state, [], home);
       expect(coverageFingerprint(unchanged[0])).toBe(coverageFingerprint(first[0]));
       expect(unchanged[0].sources[0]).toMatchObject({ bytes: 9, prefix_bytes: 9, prefix_digest: first[0].sources[0].digest });
+      const proofIndex = path.join(tokenUsageDir(home), "sync-source-proofs.json");
+      const stamp = await fs.stat(proofIndex, { bigint: true });
+      await collectCoverage([event(file, 100)], [file], state, [], home);
+      expect((await fs.stat(proofIndex, { bigint: true })).mtimeNs).toBe(stamp.mtimeNs);
       await fs.appendFile(file, "more logs\n");
       const appended = await collectCoverage([event(file, 200)], [file], state, [], home);
       expect(appended[0].sources[0].prefix_digest).toBe(first[0].sources[0].digest);

@@ -1,3 +1,8 @@
+import { readCollectionSnapshot } from "../src/collection-cache.js";
+import { writePricingCatalog } from "../src/server-pricing-catalog.js";
+import { DEFAULT_SERVER_URL } from "../src/config.js";
+import { dashboardCache } from "../src/local-dashboard.js";
+import { aggregateEvents } from "../src/usage-buckets.js";
 import fs from "node:fs/promises";
 import { appendFileSync } from "node:fs";
 import { ScanTracker, withScanTracker } from "../src/scan-progress.js";
@@ -267,4 +272,86 @@ it("commits the captured prefix while a live log grows during the read", async (
   expect(resumed.tokens).toBe(150);
   expect(resumed.bytes).toBe(Buffer.byteLength(tail));
   expect((await scan(root)).bytes).toBe(0);
+});
+
+it("reuses intact blocks after a middle insertion and repairs missing and damaged snapshots", async () => {
+  const root = await setup();
+  const messages = (prefix: string, count: number) => jsonl(Array.from({ length: count }, (_, i) => ({
+    timestamp: new Date(Date.UTC(2026, 10, 1 + i % 7, 9, i % 60)).toISOString(),
+    requestId: prefix + i, message: { id: prefix + i, model: "claude-sonnet-4-6", usage: { input_tokens: i + 1, output_tokens: 2 } },
+  })));
+  const file = await put(root, ".claude/projects/a/first.jsonl", messages("a", 3000));
+  await put(root, ".claude/projects/a/last.jsonl", messages("b", 7600));
+  const dir = path.join(root, "data/collection-cache/result-parts");
+  const versions = async () => Promise.all((await fs.readdir(dir)).sort().map(async name => {
+    const stat = await fs.stat(path.join(dir, name));
+    return name + ":" + stat.ino;
+  }));
+  const initial = await scan(root);
+  expect(initial.events).toHaveLength(10600);
+  await publishLocalCache(initial, null);
+  const before = await versions();
+  expect(before.length).toBeGreaterThan(3);
+  await fs.appendFile(file, messages("new", 1));
+  const next = await scan(root);
+  expect(next.tokens).toBe(initial.tokens + 3);
+  expect(next.events[3000].messageId).toContain("new");
+  const after = await versions();
+  expect(after.filter(version => !before.includes(version))).toHaveLength(1);
+  await publishLocalCache(next, null);
+  const dashboard = (await readLocalCache())!.dashboard;
+  expect(dashboard.buckets).toEqual(dashboardCache(aggregateEvents(next.events)).buckets);
+  const snapshot = path.join(root, "data/local-cache.json");
+  const stamp = await fs.stat(snapshot, { bigint: true });
+  await fs.utimes(file, new Date(0), new Date(0));
+  const touched = await scan(root);
+  await publishLocalCache(touched, null);
+  expect((await fs.stat(snapshot, { bigint: true })).mtimeNs).toBe(stamp.mtimeNs);
+  const profiles = [{ modelId: "claude-sonnet-4-6", displayName: "Claude Sonnet",
+    inputUsdPerMillion: "18", outputUsdPerMillion: "20", cacheReadUsdPerMillion: "1", cacheCreationUsdPerMillion: "1" }];
+  await writePricingCatalog(DEFAULT_SERVER_URL, { version: "updated", profiles }, root);
+  await publishLocalCache(touched, null);
+  const repriced = (await readLocalCache())!.dashboard.buckets;
+  expect(repriced).toEqual(dashboardCache(aggregateEvents(next.events, profiles)).buckets);
+  expect(repriced).not.toEqual(dashboard.buckets);
+  const read = () => readCollectionSnapshot(root, path.join(root, ".codex"));
+  expect((await read())?.collection.events).toEqual(next.events);
+  const part = path.join(dir, (await fs.readdir(dir))[0]);
+  await fs.writeFile(part, "broken");
+  expect(await read()).toBeUndefined();
+  expect((await scan(root)).bytes).toBe(0);
+  expect((await read())?.collection.events).toEqual(next.events);
+  await fs.unlink(part);
+  expect(await read()).toBeUndefined();
+  await scan(root);
+  expect((await read())?.collection.events).toEqual(next.events);
+  await fs.unlink(file);
+  const smaller = await scan(root);
+  expect((await read())?.collection.events).toEqual(smaller.events);
+  expect(await fs.readdir(dir)).toEqual([]);
+}, 15000);
+
+it("updates separate agents, nested directories and linked transcripts across warm passes", async () => {
+  const root = await setup();
+  const session = await put(root, ".codex/sessions/a.jsonl", jsonl([...header(), row(10)]));
+  const msg = (id: string) => jsonl([{ timestamp: stamp(1), requestId: id,
+    message: { id, model: "claude-sonnet-4-6", usage: { input_tokens: 10, output_tokens: 2 } } }]);
+  const claude = await put(root, ".claude/projects/a/a.jsonl", msg("a"));
+  expect((await scan(root)).tokens).toBe(22);
+  await fs.appendFile(session, jsonl([row(20)]));
+  expect((await scan(root)).tokens).toBe(32);
+  await fs.appendFile(claude, msg("b"));
+  expect((await scan(root)).tokens).toBe(44);
+  const added = await put(root, ".claude/projects/b/nested/b.jsonl", msg("c"));
+  expect((await scan(root)).tokens).toBe(56);
+  await fs.rename(added, added + ".bak");
+  expect((await scan(root)).tokens).toBe(44);
+  if (process.platform !== "win32") {
+    const link = path.join(root, ".claude/projects/a/alias.jsonl");
+    await fs.symlink(claude, link);
+    expect((await scan(root)).sources.find(s => s.agent === "claude")?.files).toBe(1);
+    await fs.unlink(link);
+    await fs.symlink(added + ".bak", link);
+    expect((await scan(root)).tokens).toBe(56);
+  }
 });

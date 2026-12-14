@@ -17,7 +17,11 @@ export function summarizeLocal(events: UsageEvent[], profiles: PricingProfile[],
   const dates = Array.from({ length: 7 }, (_, i) => { const d = new Date(now); d.setDate(d.getDate() - 6 + i); return localDate(d); });
   const wanted = new Set(dates);
   const days = new Map<string, UsageEvent[]>();
+  // Avoid allocating a Date for every historical record. Allow two extra UTC
+  // days at the boundary and leave non-canonical timestamps to the date parser.
+  const cutoff = new Date(now.getTime() - 9 * 86_400_000).toISOString();
   for (const event of events) {
+    if (event.timestamp.length === 24 && event.timestamp.endsWith("Z") && event.timestamp < cutoff) continue;
     const date = localDate(new Date(event.timestamp));
     if (wanted.has(date)) { const day = days.get(date) || []; day.push(event); days.set(date, day); }
   }

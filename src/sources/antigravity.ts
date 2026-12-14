@@ -256,9 +256,10 @@ export function mergeAntigravityUsage(rows: IdentifiedUsage[]): UsageEvent[] {
       ),
     ].sort((a, b) => a - b);
     const index = matches[0] ?? slots.length;
-    const target = slots[index] || row;
-    for (const duplicate of [...matches.slice(1).map((i) => slots[i]!), row]) {
-      if (duplicate === target) continue;
+    // A merge must never mutate the records retained by the file cache.
+    const target = slots[index] || { ...row, event: { ...row.event }, identities: row.identities.slice() };
+    const duplicates = matches.length ? [...matches.slice(1).map((i) => slots[i]!), row] : [];
+    for (const duplicate of duplicates) {
       for (const key of [
         "inputTokens",
         "cachedInputTokens",

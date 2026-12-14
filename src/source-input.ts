@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { statSync, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isUtf8 } from "node:buffer";
@@ -17,6 +18,7 @@ export function physicalSourcePath(file: string): string | Buffer {
   return file;
 }
 export function sourceName(bytes: Buffer): string {
+  if (isUtf8(bytes)) return bytes.toString("utf8").replaceAll("\uE000", "\uE000u;");
   let name = "";
   for (let index = 0; index < bytes.length;) {
     const byte = bytes[index];
@@ -71,26 +73,57 @@ export async function readSourceInput<T>(file: string, action: () => Promise<T>,
 export function expandSourcePath(value: string, root: string): string {
   return value === "~" ? root : value.startsWith("~/") ? path.join(root, value.slice(2)) : value;
 }
+
+// Reuse only directory membership. Each scan still versions file contents,
+// checks link targets and tests the caller's own selection predicate.
+interface Listing {
+  stamp: string;
+  children: Array<{ file: string; entry: Dirent<Buffer> }>;
+}
+const listings = new Map<string, Listing>();
+const separator = Buffer.from(path.sep);
+async function listChildren(directory: string, native: string | Buffer) {
+  const stat = statSync(native);
+  const stamp = `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  const cached = listings.get(directory);
+  if (cached?.stamp === stamp) return cached.children;
+  const entries = await fs.readdir(native, { withFileTypes: true, encoding: "buffer" });
+  const children = entries.sort((a, b) => Buffer.compare(a.name, b.name)).map(entry => {
+    const name = sourceName(entry.name);
+    const file = path.join(directory, name);
+    if (Buffer.isBuffer(native) || !entry.name.equals(Buffer.from(name))) {
+      physicalPaths.set(file, Buffer.concat([Buffer.from(native), separator, entry.name]));
+    }
+    return { file, entry };
+  });
+  if (listings.size >= 32768) listings.delete(listings.keys().next().value!);
+  listings.set(directory, { stamp, children });
+  return children;
+}
+
+async function resolvedPath(file: string): Promise<string> {
+  return (await fs.realpath(physicalSourcePath(file), { encoding: "buffer" })).toString("hex");
+}
+
 export async function discoverSourceFiles(root: string, accept: (file: string) => boolean, maxDepth = Infinity): Promise<string[]> {
   const seenDirectories = new Set<string>(), seenFiles = new Set<string>(), files: string[] = [];
-  async function visit(directory: string, depth: number): Promise<void> {
+  async function visit(directory: string, depth: number, resolved?: string): Promise<void> {
     if (depth > maxDepth) return;
-    const nativeDirectory = physicalSourcePath(directory);
-    const physical = await fs.realpath(nativeDirectory, { encoding: "buffer" }).catch((error: NodeJS.ErrnoException) => {
+    const physical = resolved ?? await resolvedPath(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
       throw error;
     });
-    if (!physical || seenDirectories.has(physical.toString("hex"))) return;
-    seenDirectories.add(physical.toString("hex"));
-    const entries = await fs.readdir(nativeDirectory, { withFileTypes: true, encoding: "buffer" });
-    for (const entry of entries.sort((a, b) => Buffer.compare(a.name, b.name))) {
-      const file = path.join(directory, sourceName(entry.name));
-      const nativeFile = Buffer.concat([Buffer.isBuffer(nativeDirectory) ? nativeDirectory : Buffer.from(nativeDirectory), Buffer.from(path.sep), entry.name]);
-      if (!nativeFile.equals(Buffer.from(file))) physicalPaths.set(file, nativeFile);
-      const stat = entry.isSymbolicLink() ? await readSourceInput(file, () => fs.stat(nativeFile), null) : entry;
-      if (stat?.isDirectory()) await readSourceInput(file, () => visit(file, depth + 1), undefined);
+    if (!physical || seenDirectories.has(physical)) return;
+    seenDirectories.add(physical);
+    const sep = separator.toString("hex");
+    const prefix = physical.endsWith(sep) ? physical : physical + sep;
+    for (const { file, entry } of await listChildren(directory, physicalSourcePath(directory))) {
+      const link = entry.isSymbolicLink();
+      const stat = link ? await readSourceInput(file, () => fs.stat(physicalSourcePath(file)), null) : entry;
+      // Below a resolved parent a regular entry already has its canonical path.
+      if (stat?.isDirectory()) await readSourceInput(file, () => visit(file, depth + 1, link ? undefined : prefix + entry.name.toString("hex")), undefined);
       else if (stat?.isFile() && accept(file)) {
-        const physicalFile = (await fs.realpath(nativeFile, { encoding: "buffer" })).toString("hex");
+        const physicalFile = link ? await resolvedPath(file) : prefix + entry.name.toString("hex");
         if (!seenFiles.has(physicalFile)) { seenFiles.add(physicalFile); files.push(file); }
       }
     }
