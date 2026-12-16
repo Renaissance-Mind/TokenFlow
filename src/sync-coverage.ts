@@ -92,9 +92,15 @@ export async function collectCoverage(events: UsageEvent[], scannedFiles: string
     }));
   }
   await fs.mkdir(path.dirname(proofFile), { recursive: true });
-  const tmp = `${proofFile}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(next), { mode: 0o600 });
-  await fs.rename(tmp, proofFile);
+  // Parallel stat calls complete in different orders. Compare canonical keys
+  // so an unchanged proof index doesn't rewrite megabytes on every sync.
+  const ordered = Object.fromEntries(Object.keys(next).sort().map(id => [id, next[id]]));
+  const payload = JSON.stringify(ordered);
+  if (payload !== raw) {
+    const tmp = `${proofFile}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, payload, { mode: 0o600 });
+    await fs.rename(tmp, proofFile);
+  }
   return coverageFromSources(events, sources, previous, pricing, sourceRevisions);
 }
 
@@ -112,12 +118,14 @@ export function coverageFromSources(events: UsageEvent[], sources: Map<string, S
     for (const source of old.sources) if (sources.has(source.id)) scope.ids.add(source.id);
   }
   const groupedEvents = new Map<string, UsageEvent[]>();
+  const ids = new Map<string, string>();
   for (const event of events) {
-    const eventKey = coverageKey({ agent: event.agent, day: event.bucketStart.slice(0, 10) }) + "\0" + sourceId(event.sourcePath);
+    let id = ids.get(event.sourcePath);
+    if (!id) ids.set(event.sourcePath, id = sourceId(event.sourcePath));
+    const eventKey = coverageKey({ agent: event.agent, day: event.bucketStart.slice(0, 10) }) + "\0" + id;
     if (!groupedEvents.has(eventKey)) groupedEvents.set(eventKey, []);
     groupedEvents.get(eventKey)!.push(event);
     const scope = get(event.agent, event.bucketStart.slice(0, 10));
-    const id = sourceId(event.sourcePath);
     if (sources.has(id)) scope.ids.add(id); else scope.unknown = true;
   }
   return [...scopes.values()].filter(scope => !scope.unknown && scope.ids.size).map(scope => {

@@ -1,4 +1,4 @@
-import { cachedSource, withCollectionCache, collectionRevision } from "./collection-cache.js";
+import { cachedGroup, cachedSource, withCollectionCache, collectionRevision } from "./collection-cache.js";
 import { readIncrementalJsonl, type CheckpointParser } from "./incremental-jsonl.js";
 import { appendItems } from "./arrays.js";
 import { ScanTracker, withScanTracker, scanFile, discoveredFile, scannedBytes, type ScanProgress } from "./scan-progress.js";
@@ -12,7 +12,7 @@ import { parseAmpThread } from "./sources/amp.js";
 import { createClaudeJsonlParser, mergeClaudeUsageCopies } from "./sources/claude.js";
 import { planCline } from "./sources/cline.js";
 import { createCodexJsonlParser, type CodexCheckpoint } from "./sources/codex.js";
-import { dedupeCodexSessions, type CodexSession } from "./sources/codex-replay.js";
+import { CodexReplay, type CodexSession } from "./sources/codex-replay.js";
 import { sqliteRows, tableColumns } from "./sources/store-io.js";
 import { codexRolloutLines, isCodexRollout, plainRolloutPath } from "./sources/codex-reader.js";
 import { parseCodebuffChatMessages } from "./sources/codebuff.js";
@@ -63,7 +63,10 @@ export interface CollectionResult {
 
 export async function collectLocalUsage(home = process.env.TOKENFLOW_SCAN_HOME || os.homedir(), onProgress?: (progress: ScanProgress) => void, signal?: AbortSignal): Promise<CollectionResult> {
   const tracker = onProgress ? new ScanTracker(onProgress) : undefined;
-  return withSourceDiagnostics(() => withCollectionCache(home, async () => ({ ...await withScanTracker(tracker, () => collectUsage(home, tracker)), revision: collectionRevision() }), signal));
+  return withSourceDiagnostics(() => withCollectionCache(home, async () => {
+    const result = await withScanTracker(tracker, () => collectUsage(home, tracker));
+    return { ...result, revision: collectionRevision(result.events) };
+  }, signal));
 }
 
 export async function collectCodexUsage(home: string, codexHome: string, signal?: AbortSignal): Promise<Pick<CollectionResult, "events" | "sources">> {
@@ -163,8 +166,7 @@ async function collectUsage(
   );
   const openclawPlan = await planOpenClawDatabases(openclawRoots);
   const piPlan = await planPiStores(home, piRoots);
-  const allFiles = [
-    ...codexFiles,
+  const otherFiles = [
     ...claudeFiles,
     ...geminiFiles,
     ...kimiFiles,
@@ -183,19 +185,39 @@ async function collectUsage(
     ...piPlan.files,
     ...additionalPlans.flatMap((plan) => plan.files),
   ];
+  const allFiles = [...codexFiles, ...otherFiles];
   await tracker?.begin(allFiles);
-  const dependencies = [...new Set([
-    ...allFiles,
-    ...allFiles.filter(file => /\.(?:db|sqlite|sqlite3|vscdb)$/.test(file)).map(file => file + "-wal"),
-    path.join(codexHome, "config.toml"), path.join(codexHome, "sessions"), path.join(codexHome, "archived_sessions"),
+  const otherInputs = [...new Set([
+    ...otherFiles,
+    ...otherFiles.filter(file => /\.(?:db|sqlite|sqlite3|vscdb)$/.test(file)).map(file => file + "-wal"),
     ...claudeCandidates, ...geminiRoots, ...kimiCandidates, ...qwenRoots, ...ampRoots,
     ...codebuffProjectRoots, ...droidRoots, ...openclawRoots, ...piRoots, ...resolveDshSessionDirs(home),
     ...kimiCandidates.map(root => path.join(root, "config.json")),
     ...droidFiles.map(file => file.replace(/\.settings\.json$/, ".jsonl")),
     ...additionalPlans[0].files.map(file => path.join(path.dirname(file), "summary.json")),
     path.join(process.cwd(), ".ccusage/ccusage.json"), path.join(home, ".config/claude/ccusage.json"), path.join(home, ".claude/ccusage.json"),
+  ])];
+  const dependencies = [...new Set([...codexFiles, ...otherInputs,
+    path.join(codexHome, "config.toml"), path.join(codexHome, "sessions"), path.join(codexHome, "archived_sessions"),
   ])].sort();
+  const settings = { home, codexHome, claudeHome, geminiHome, codexServiceTier };
   const result = await cachedSource("collection-result", dependencies, async () => {
+    const others = await cachedGroup("other-agents", otherInputs, settings, collectOtherAgents);
+    const codex = await readCodexRollouts(codexFiles, codexServiceTier);
+    const events = others.events.slice(0, others.codexOffset);
+    appendItems(events, codex);
+    appendItems(events, others.events.slice(others.codexOffset));
+    const sources: SourceStatus[] = others.sources.map(source => ({ ...source }));
+    sources.splice(others.codexStatusOffset, 0, await codexSourceStatus(codexHome, codexFiles));
+    return { events, pricingProfiles: [], sourceAccountingRevisions: others.sourceAccountingRevisions,
+      sources: applySourceIssues(sources, [["codex", codexFiles], ["claude", claudeFiles], ["gemini", geminiFiles], ["kimi", kimiFiles], ["qwen", qwenFiles], ["amp", ampFiles], ["codebuff", codebuffFiles], ["droid", droidFiles], ["goose", gooseDbPaths], ["hermes", hermesDbPaths], ["kilo", kiloDbPaths], ["openclaw", openclawFiles], ["opencode", opencodeDbPaths], ["dsh", dshPlan.files]]) };
+  }, settings);
+  for (const file of allFiles) tracker?.complete(file);
+  tracker?.processing();
+  const skippedFiles = new Set(result.sources.flatMap(source => source.skippedFiles || []));
+  return { ...result, scannedFiles: allFiles.filter(file => !skippedFiles.has(file)) };
+
+  async function collectOtherAgents() {
     const dsh = await dshPlan.collect();
     const additional = await Promise.all(
       additionalPlans.map((plan) => plan.collect()),
@@ -203,7 +225,7 @@ async function collectUsage(
     const events: UsageEvent[] = [];
     appendItems(events, dsh.events);
     for (const source of additional) appendItems(events, source.events);
-    appendItems(events, await readCodexRollouts(codexFiles, codexServiceTier));
+    const codexOffset = events.length;
     for (const file of claudeFiles) {
       appendItems(events, await scanFile(file, () => readJsonlEvents(file, createClaudeJsonlParser), []));
     }
@@ -253,9 +275,10 @@ async function collectUsage(
     appendItems(events, opencodeEvents.events);
     return {
       events: dedupeTranscriptEvents(events),
-      pricingProfiles: [],
+      codexOffset,
+      codexStatusOffset: additional.length + piStores.sources.filter(source => source.agent !== "pi").length + 1,
       sourceAccountingRevisions: new Map([["opencode", 4], ...piStores.sources.map(({ agent }) => [agent, 4] as const)]),
-      sources: applySourceIssues([
+      sources: [
         ...additional.map((source) => source.source),
         ...piStores.sources.filter((source) => source.agent !== "pi"),
         {
@@ -264,7 +287,6 @@ async function collectUsage(
           files: dsh.files.length,
           exists: dsh.roots.length > 0,
         },
-        await codexSourceStatus(codexHome, codexFiles),
         {
           agent: "claude",
           path: sourcePathLabel(claudeRoots, claudeCandidates),
@@ -369,14 +391,9 @@ async function collectUsage(
             piStores.sources.find((source) => source.agent === "pi")?.exists ||
             false,
         },
-      ], [["codex", codexFiles], ["claude", claudeFiles], ["gemini", geminiFiles], ["kimi", kimiFiles], ["qwen", qwenFiles], ["amp", ampFiles], ["codebuff", codebuffFiles], ["droid", droidFiles], ["goose", gooseDbPaths], ["hermes", hermesDbPaths], ["kilo", kiloDbPaths], ["openclaw", openclawFiles], ["opencode", opencodeDbPaths], ["dsh", dshPlan.files]]),
+      ],
     };
-  }, { home, codexHome, claudeHome, geminiHome, codexServiceTier });
-  for (const file of allFiles) tracker?.complete(file);
-  tracker?.processing();
-  const sources: SourceStatus[] = result.sources;
-  const skippedFiles = new Set(sources.flatMap(source => source.skippedFiles || []));
-  return { ...result, scannedFiles: allFiles.filter(file => !skippedFiles.has(file)) };
+  }
 }
 
 async function codexSourceStatus(codexHome: string, files: string[]): Promise<SourceStatus> {
@@ -399,6 +416,9 @@ async function listCodexRollouts(codexHome: string): Promise<string[]> {
   return files;
 }
 
+const codexReplay = new CodexReplay();
+const preparedSessions = new WeakMap<object, CodexSession>();
+
 async function readCodexRollouts(files: string[], serviceTier: Awaited<ReturnType<typeof readCodexServiceTier>>): Promise<UsageEvent[]> {
   const sessions: CodexSession[] = [];
   for (const file of files) {
@@ -418,9 +438,14 @@ async function readCodexRollouts(files: string[], serviceTier: Awaited<ReturnTyp
       return { ...state.session || { id: plainRolloutPath(file) }, events: result.events,
         compactions: state.compactions.filter(([id]) => state.compacted.includes(id)) };
     }, serviceTier));
-    sessions.push({ ...result, compactions: new Map(result.compactions) });
+    let session = preparedSessions.get(result);
+    if (!session) {
+      session = { ...result, compactions: new Map(result.compactions) };
+      preparedSessions.set(result, session);
+    }
+    sessions.push(session);
   }
-  return dedupeCodexSessions(sessions);
+  return codexReplay.collect(sessions);
 }
 
 async function readCodexServiceTier(codexHome: string): Promise<"standard" | "fast" | "priority" | "flex"> {

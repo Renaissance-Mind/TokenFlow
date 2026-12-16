@@ -21,12 +21,56 @@ function usageKey(event: UsageEvent): string {
   ].join("|");
 }
 
-export function dedupeCodexSessions(sessions: CodexSession[]): UsageEvent[] {
-  const byId = new Map(sessions.map((session) => [session.id, session]));
-  const output: UsageEvent[] = [];
-  const seen = new Map<string, number>();
-  for (const session of sessions) {
-    const parent = session.parent ? byId.get(session.parent) : undefined;
+interface ReplayStep {
+  session: CodexSession;
+  parent?: CodexSession;
+  start: number;
+  keys: string[];
+  replacements: Array<[number, UsageEvent]>;
+}
+
+// The replay rules can affect earlier rows (request IDs and service tiers).
+// Keep an undo log so a changed or deleted session only replays its suffix.
+// The parent might sort after its child, so it is part of the dependency too.
+export class CodexReplay {
+  private steps: ReplayStep[] = [];
+  private output: UsageEvent[] = [];
+  private seen = new Map<string, number>();
+
+  collect(sessions: CodexSession[]): UsageEvent[] {
+    const byId = new Map(sessions.map(session => [session.id, session]));
+    const parentOf = (s: CodexSession) => s.parent ? byId.get(s.parent) : undefined;
+    let common = 0;
+    while (common < sessions.length && common < this.steps.length) {
+      const step = this.steps[common], session = sessions[common];
+      if (step.session !== session || step.parent !== parentOf(session)) break;
+      common++;
+    }
+    while (this.steps.length > common) {
+      const step = this.steps.pop()!;
+      this.output.length = step.start;
+      for (const key of step.keys) this.seen.delete(key);
+      for (let i = step.replacements.length - 1; i >= 0; i--) {
+        const [index, event] = step.replacements[i];
+        this.output[index] = event;
+      }
+    }
+    for (let i = common; i < sessions.length; i++) this.append(sessions[i], parentOf(sessions[i]));
+    return this.output.slice();
+  }
+
+  private append(session: CodexSession, parent?: CodexSession) {
+    const { output, seen } = this;
+    const step: ReplayStep = { session, parent, start: output.length, keys: [], replacements: [] };
+    this.steps.push(step);
+    const remember = (key: string, index: number) => {
+      step.keys.push(key);
+      seen.set(key, index);
+    };
+    const replace = (index: number, event: UsageEvent) => {
+      if (index < step.start) step.replacements.push([index, output[index]]);
+      output[index] = event;
+    };
     const prefix =
       parent?.events.filter(
         (event) =>
@@ -87,15 +131,14 @@ export function dedupeCodexSessions(sessions: CodexSession[]): UsageEvent[] {
       if (previousIndex === undefined && event.codexRequestId) {
         const standIn = seen.get(legacyKey);
         if (standIn !== undefined && !output[standIn].codexRequestId && output[standIn].sourcePath !== event.sourcePath) {
-          output[standIn] = { ...event }; seen.set(key, standIn); continue;
+          replace(standIn, event); remember(key, standIn); continue;
         }
       }
       if (previousIndex === undefined && !event.messageId && !event.codexRequestId) previousIndex = seen.get(legacyKey);
       if (previousIndex === undefined) {
-        const retained = event.messageId ? { ...event } : event;
-        seen.set(key, output.length);
-        output.push(retained);
-        if (event.codexRequestId && !seen.has(legacyKey)) seen.set(legacyKey, output.length - 1);
+        remember(key, output.length);
+        output.push(event);
+        if (event.codexRequestId && !seen.has(legacyKey)) remember(legacyKey, output.length - 1);
       } else {
         const existing = output[previousIndex];
         if (existing.codexRequestId && !event.codexRequestId && !event.messageId) continue;
@@ -103,11 +146,14 @@ export function dedupeCodexSessions(sessions: CodexSession[]): UsageEvent[] {
         const previous = existing.recordedServiceTier ? priority[existing.recordedServiceTier] : 0;
         const incoming = event.recordedServiceTier ? priority[event.recordedServiceTier] : 0;
         if (incoming > previous) {
-          output[previousIndex] = { ...existing, serviceTier: event.serviceTier,
-            recordedServiceTier: event.recordedServiceTier, costMultiplier: event.costMultiplier };
+          replace(previousIndex, { ...existing, serviceTier: event.serviceTier,
+            recordedServiceTier: event.recordedServiceTier, costMultiplier: event.costMultiplier });
         }
       }
     }
   }
-  return output;
+}
+
+export function dedupeCodexSessions(sessions: CodexSession[]): UsageEvent[] {
+  return new CodexReplay().collect(sessions);
 }

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectLocalUsage } from "../src/file-scan.js";
 import { createCodexJsonlParser, type CodexCheckpoint } from "../src/sources/codex.js";
-import { dedupeCodexSessions } from "../src/sources/codex-replay.js";
+import { CodexReplay, dedupeCodexSessions, type CodexSession } from "../src/sources/codex-replay.js";
 
 const originalEnv = { ...process.env };
 const homes: string[] = [];
@@ -66,4 +66,20 @@ describe("Codex first-response replay boundaries", () => {
       usage("2026-07-10T08:00:00.500Z", 50, 1)]);
     expect(events.map(event => event.totalTokens)).toEqual([51]);
   });
+});
+
+it("rolls back duplicate upgrades, missing parents and changed forks exactly like a full replay", () => {
+  const replay = new CodexReplay();
+  const event = { agent: "codex", sourcePath: "one", sessionId: "one", timestamp: "2026-07-10T08:00:00.000Z",
+    bucketStart: "2026-07-10T08:00:00.000Z", model: "gpt-5", inputTokens: 10, cachedInputTokens: 0,
+    outputTokens: 2, reasoningOutputTokens: 0, cacheCreationTokens: 0, totalTokens: 12 } as const;
+  const first: CodexSession = { id: "one", events: [event], compactions: new Map() };
+  const upgraded: CodexSession = { ...first, events: [{ ...event, codexRequestId: "r", sourcePath: "alias", recordedServiceTier: "fast" }] };
+  const preferred: CodexSession = { ...first, events: [{ ...event, codexRequestId: "r", recordedServiceTier: "standard" }] };
+  const fork: CodexSession = { ...first, id: "child", parent: "one" };
+  const changed: CodexSession = { ...first, events: [{ ...event, inputTokens: 22, totalTokens: 24 }] };
+  for (const list of [[first], [first, upgraded], [first, upgraded, preferred], [first, upgraded], [first],
+    [fork], [fork, first], [fork, changed], [fork], [changed, fork], [], [first]]) {
+    expect(replay.collect(list)).toEqual(dedupeCodexSessions(list));
+  }
 });
