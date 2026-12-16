@@ -61,7 +61,7 @@ Home: /Users/alice/.tokenflow
 | Source | Local data read | Notes |
 | --- | --- | --- |
 | Codex | `~/.codex/sessions/**/*.jsonl`, `.jsonl.zst`, and nested `archived_sessions` | Streams plain and Zstandard rollouts, distinguishes referenced history from copied fork usage, and preserves compaction accounting. Recorded Standard/Fast/Flex/Ultrafast tiers take precedence over the selected TOML profile fallback and use server-owned model rates. |
-| Claude Code | `~/.config/claude/projects/**/*.jsonl`, `~/.claude/projects/**/*.jsonl` | Reads project usage and counts nested AgentProgress and separate advisor calls, summing cache-write TTL splits across message iterations. Supports XDG and explicit config roots. |
+| Claude Code | `~/.config/claude/projects/**/*.jsonl`, `~/.claude/projects/**/*.jsonl` | Reads project usage, nested AgentProgress and advisor calls. Uses the reported cache-write total and the TTL breakdown from message iterations. Ignores zeroed auto-compaction copies. Supports XDG and explicit config roots. |
 | Gemini CLI | `~/.gemini/tmp/**/*.{json,jsonl}` | Reads per-request usage, JSONL settlement records and stats; preserves legacy cumulative session parsing. |
 | OpenCode | `~/.local/share/opencode/opencode*.db` and legacy message JSON | Reads legacy and v2 assistant/completed-compaction rows, excludes copied fork rows, and uses uncovered session counters as fallback without overlapping compaction usage. Linked v2 Claude Agent turns already counted in Claude main-thread logs are counted under Claude, including turns that cross midnight. Requires `sqlite3`. |
 | Kimi CLI / Kimi Code | `~/.kimi/sessions/**/wire.jsonl` and `~/.kimi-code/sessions/**/wire.jsonl` | Reads legacy `StatusUpdate.token_usage` and turn-level `usage.record` entries, including nested agents. Session snapshots are excluded. |
@@ -78,7 +78,7 @@ Home: /Users/alice/.tokenflow
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Reads completed model-usage ledger rows, supports legacy optional columns and current Z.ai account/builtin plan IDs, and bounds cache slices within inclusive input. |
 | Cline | `~/.cline`, editor global storage, or `CLINE_DATA_DIR` | Reads extension task JSON and CLI session JSON. Splits cache-inclusive CLI input and preserves recorded costs. |
 | GitHub Copilot | `~/.copilot/session-state/*/events.jsonl`, existing `~/.copilot/otel/**/*.jsonl` | Reads per-call usage receipts and legacy shutdown/checkpoint records. Deduplicates accounting copies and matching OTel calls, preserving recorded AI credits at $0.01 per credit. Complete accounting watermarks recover otherwise unexplained credits from partial exports. |
-| Antigravity | Conversation SQLite files under `~/.gemini/antigravity*` and `~/.config/antigravity` | Reads generation/step protobuf usage and billed retries, merging response identities and unkeyed turn positions across stores and backups while preserving distinct retry attempts. Unreadable databases are skipped with warnings and cannot authorize historical usage reductions. |
+| Antigravity | Conversation SQLite files under `~/.gemini/antigravity*`, Antigravity config directories, and Orca, T3 Code and ShowAI profiles | Reads generation/step protobuf usage and billed retries, merging response identities and unkeyed turn positions across stores and backups while preserving distinct retry attempts. Unreadable databases are skipped with warnings and cannot authorize historical usage reductions. |
 | DeepSeek Harness (dsh) | `~/.dsh/sessions/**/session*.jsonl` or `session*.jsonl.zstd` | Reads Session formats 0–4, routed request and compaction usage, and plain or Zstandard logs. Selects the latest generation, excludes inherited usage and preserves settlement/retry accounting. |
 
 Unreadable files and rejected usage records produce local warnings while healthy usage continues to be collected. Inputs that were only partly read are excluded from coverage checks. Symlinked inputs are followed with cycle and duplicate-file detection.
@@ -253,7 +253,7 @@ Environment overrides:
 | `CLINE_DATA_DIR` | Comma-separated Cline data roots; an explicitly empty value disables discovery. |
 | `COPILOT_HOME` | Copilot data root. Defaults to `~/.copilot`. |
 | `COPILOT_OTEL_FILE_EXPORTER_PATH` | Optional existing OTel JSONL file to read; TokenFlow does not enable export. |
-| `ANTIGRAVITY_DATA_DIR` | Antigravity roots or conversation directories, comma-separated. Defaults include Gemini Antigravity CLI/IDE/backup/ACP, T3/ShowAI provider ACP profiles, and `~/.config/antigravity/conversations`. |
+| `ANTIGRAVITY_DATA_DIR` | Comma-separated Antigravity roots or conversation directories. Overrides discovery in the default Gemini, XDG, Orca, T3 Code and ShowAI directories. Discovery also checks agent profiles under an app's configured `ORCA_USER_DATA_PATH` or `T3CODE_HOME`. |
 | `QWEN_DATA_DIR` | Qwen data root, or comma-separated roots. Defaults to `~/.qwen`. |
 | `AMP_DATA_DIR` | Amp data root, or comma-separated roots. Defaults to `~/.local/share/amp`. |
 | `CODEBUFF_DATA_DIR` | Codebuff/Manicode data root or `projects` root, comma-separated. Defaults to `~/.config/manicode`, `~/.config/manicode-dev`, and `~/.config/manicode-staging`. |

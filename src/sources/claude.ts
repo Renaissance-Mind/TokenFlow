@@ -27,6 +27,16 @@ export function createClaudeJsonlParser(options: ParseOptions, saved?: unknown):
   const events: UsageEvent[] = checkpoint?.events || [];
   const seen = new Map<string, number>(events.flatMap((event, index) => event.messageId ? [[event.messageId, index] as [string, number]] : []));
 
+  function addEvent(event: UsageEvent): void {
+    const previous = event.messageId ? seen.get(event.messageId) : undefined;
+    if (previous !== undefined) {
+      events[previous] = mergeClaudeUsageCopies(events[previous], event);
+    } else {
+      if (event.messageId) seen.set(event.messageId, events.length);
+      events.push(event);
+    }
+  }
+
   return {
     snapshot: () => ({ events, seen: [...seen.keys()] }),
     pushLine(line: string): void {
@@ -60,47 +70,44 @@ export function createClaudeJsonlParser(options: ParseOptions, saved?: unknown):
       ]) : null;
 
       const totals = normalizeClaudeUsage(usage);
+      if (!totals) { reportSourceIssue(options.sourcePath, "invalid Claude token total"); return; }
       const recordedCostUsd = typeof row.costUSD === "number" ? optionalDecimalString(row.costUSD) : undefined;
-      if (isZero(totals) && !(Number(recordedCostUsd) > 0)) return;
-
-      const speed = speedField(usage, "speed");
-      const model = normalizeClaudeModelForUsage(
-        normalizeAgentModelForUsage("claude", stringField(message, "model") || stringField(row, "model")),
-        speed,
-      );
-      const fastMultiplier = model.pricingModel ? claudeFastMultiplier(model.pricingModel) : null;
-      const event: UsageEvent = {
-        ...(dedupeId ? { messageId: dedupeId } : {}),
-        agent: "claude",
-        model: model.displayModel,
-        ...(model.pricingModel ? { pricingModel: model.pricingModel } : {}),
-        ...(fastMultiplier ? { costMultiplier: fastMultiplier } : {}),
-        ...(speed ? { recordedServiceTier: speed } : {}),
-        sessionId,
-        ...(row.isSidechain === true ? { isSidechain: true } : {}),
-        sourcePath: options.sourcePath,
-        timestamp,
-        bucketStart,
-        ...totals,
-        ...(recordedCostUsd !== undefined ? { recordedCostUsd } : {}),
-      };
-      const existing = dedupeId ? seen.get(dedupeId) : undefined;
-      if (existing !== undefined) events[existing] = mergeClaudeUsageCopies(events[existing], event);
-      else {
-        if (dedupeId) seen.set(dedupeId, events.length);
-        events.push(event);
+      const common = { agent: "claude" as const, sessionId, sourcePath: options.sourcePath, timestamp, bucketStart,
+        ...(row.isSidechain === true ? { isSidechain: true } : {}) };
+      const zeroed = isZero(totals);
+      if (!zeroed || Number(recordedCostUsd) > 0) {
+        const speed = speedField(usage, "speed");
+        const model = normalizeClaudeModelForUsage(
+          normalizeAgentModelForUsage("claude", stringField(message, "model") || stringField(row, "model")),
+          speed,
+        );
+        const fastMultiplier = model.pricingModel ? claudeFastMultiplier(model.pricingModel) : null;
+        addEvent({
+          ...common,
+          ...(dedupeId ? { messageId: dedupeId } : {}),
+          model: model.displayModel,
+          ...(model.pricingModel ? { pricingModel: model.pricingModel } : {}),
+          ...(fastMultiplier ? { costMultiplier: fastMultiplier } : {}),
+          ...(speed ? { recordedServiceTier: speed } : {}),
+          ...totals,
+          ...(recordedCostUsd !== undefined ? { recordedCostUsd } : {}),
+        });
       }
-      if (Array.isArray(usage.iterations)) for (const [index, item] of usage.iterations.entries()) {
-        if (!isRecord(item) || item.type !== "advisor_message" || !stringField(item, "model")) continue;
-        if (![item.input_tokens, item.output_tokens].every(value => typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) { reportSourceIssue(options.sourcePath, "invalid advisor usage"); continue; }
+      if (!Array.isArray(usage.iterations)) return;
+      // Auto-compaction clears the parent counters but copies all its iterations.
+      const compactionCopy = zeroed && usage.iterations.some(messageIterationReportsUsage);
+      for (const [index, item] of usage.iterations.entries()) {
+        if (!isRecord(item) || item.type !== "advisor_message") continue;
+        const model = stringField(item, "model");
+        if (!model) continue;
+        const advisorTotals = [item.input_tokens, item.output_tokens].every(value =>
+          typeof value === "number" && Number.isSafeInteger(value) && value >= 0) ? normalizeClaudeUsage(item) : null;
+        if (!advisorTotals) { reportSourceIssue(options.sourcePath, "invalid advisor usage"); continue; }
+        if (compactionCopy || isZero(advisorTotals)) continue;
         const advisorId = dedupeId ? `${dedupeId}:advisor:${index}` : null;
-        const advisorModel = normalizeAgentModelForUsage("claude", stringField(item, "model"));
-        const advisor: UsageEvent = { agent: "claude", model: advisorModel.model, pricingModel: advisorModel.pricingModel || advisorModel.originalModel,
-          ...(advisorId ? { messageId: advisorId } : {}), ...(event.isSidechain ? { isSidechain: true } : {}),
-          sessionId, sourcePath: options.sourcePath, timestamp, bucketStart, ...normalizeClaudeUsage(item) };
-        const previous = advisorId ? seen.get(advisorId) : undefined;
-        if (previous !== undefined) events[previous] = mergeClaudeUsageCopies(events[previous], advisor);
-        else if (!isZero(advisor)) { if (advisorId) seen.set(advisorId, events.length); events.push(advisor); }
+        const advisorModel = normalizeAgentModelForUsage("claude", model);
+        addEvent({ ...common, ...(advisorId ? { messageId: advisorId } : {}), model: advisorModel.model,
+          pricingModel: advisorModel.pricingModel || advisorModel.originalModel, ...advisorTotals });
       }
     },
 
@@ -149,16 +156,16 @@ function stripFastSuffix(model: string): string | null {
   return model.endsWith("-fast") ? model.slice(0, -"-fast".length) : null;
 }
 
-function normalizeClaudeUsage(usage: Record<string, unknown>): UsageTotals {
+function normalizeClaudeUsage(usage: Record<string, unknown>): UsageTotals | null {
   const inputTokens = nonNegativeInt(usage.input_tokens);
-  const iterationCreation = messageIterationCreation(usage.iterations);
-  const creation = iterationCreation || recordField(usage, "cache_creation");
-  const created5m = nonNegativeInt(creation?.ephemeral_5m_input_tokens), created1h = nonNegativeInt(creation?.ephemeral_1h_input_tokens);
-  const created = iterationCreation ? created5m + created1h : nonNegativeInt(usage.cache_creation_input_tokens) || created5m + created1h;
+  const creation = messageIterationCreation(usage.iterations) ?? cacheCreationSplit(usage.cache_creation);
+  const created = reportedTokenCount(usage.cache_creation_input_tokens) ?? ((creation?.fiveMinutes ?? 0) + (creation?.oneHour ?? 0));
+  const created1h = Math.min(created, creation?.oneHour ?? 0);
   const cachedInputTokens = nonNegativeInt(usage.cache_read_input_tokens);
   const outputTokens = nonNegativeInt(usage.output_tokens);
-  const totalTokens =
-    nonNegativeInt(usage.total_tokens) || inputTokens + cachedInputTokens + outputTokens + created;
+  const countedTokens = inputTokens + cachedInputTokens + outputTokens + created;
+  const totalTokens = nonNegativeInt(usage.total_tokens) || countedTokens;
+  if (!Number.isSafeInteger(countedTokens) || !Number.isSafeInteger(totalTokens)) return null;
 
   return {
     inputTokens,
@@ -166,26 +173,49 @@ function normalizeClaudeUsage(usage: Record<string, unknown>): UsageTotals {
     outputTokens,
     reasoningOutputTokens: 0,
     cacheCreationTokens: created,
-    ...(creation ? { cacheCreation5mTokens: created5m, cacheCreation1hTokens: created1h } : {}),
+    ...(creation ? { cacheCreation5mTokens: created - created1h, cacheCreation1hTokens: created1h } : {}),
     totalTokens,
   };
 }
 
-function messageIterationCreation(iterations: unknown): Record<string, number> | null {
+interface CacheCreationSplit {
+  fiveMinutes: number;
+  oneHour: number;
+}
+
+function cacheCreationSplit(value: unknown): CacheCreationSplit | null {
+  if (!isRecord(value)) return null;
+  const fiveMinutes = value.ephemeral_5m_input_tokens === undefined ? 0 : reportedTokenCount(value.ephemeral_5m_input_tokens);
+  const oneHour = value.ephemeral_1h_input_tokens === undefined ? 0 : reportedTokenCount(value.ephemeral_1h_input_tokens);
+  return fiveMinutes !== undefined && oneHour !== undefined ? { fiveMinutes, oneHour } : null;
+}
+
+function messageIterationCreation(iterations: unknown): CacheCreationSplit | null {
   if (!Array.isArray(iterations)) return null;
   const messages = iterations.filter(value => isRecord(value) && value.type === "message");
   if (!messages.length) return null;
-  const total = { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 };
+  const total = { fiveMinutes: 0, oneHour: 0 };
   for (const message of messages) {
-    const split = recordField(message, "cache_creation");
+    const split = isRecord(message) ? cacheCreationSplit(message.cache_creation) : null;
     if (!split) return null;
-    for (const key of ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] as const) {
-      const count = split[key] === undefined ? 0 : split[key];
-      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(total[key] + count)) return null;
-      total[key] += count;
-    }
+    total.fiveMinutes += split.fiveMinutes;
+    total.oneHour += split.oneHour;
   }
   return total;
+}
+
+function messageIterationReportsUsage(iteration: unknown): boolean {
+  if (!isRecord(iteration) || iteration.type !== "message") return false;
+  const split = cacheCreationSplit(iteration.cache_creation);
+  return [iteration.input_tokens, iteration.output_tokens, iteration.cache_creation_input_tokens,
+    iteration.cache_read_input_tokens, split?.fiveMinutes, split?.oneHour]
+    .some(value => (reportedTokenCount(value) ?? 0) > 0);
+}
+
+function reportedTokenCount(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
+  const count = Number(value);
+  return Number.isInteger(count) && count >= 0 ? count : undefined;
 }
 
 function isZero(value: UsageTotals): boolean {

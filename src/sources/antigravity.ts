@@ -1,7 +1,7 @@
-import { hasSourceDiagnostics, physicalSourcePath, reportSourceIssue, sourceInputCategory } from "../source-input.js";
+import { discoverSourceFiles, expandSourcePath, hasSourceDiagnostics, physicalSourcePath, readSourceInput, reportSourceIssue, sourceInputCategory } from "../source-input.js";
 import { cachedSource, checkCollectionCancellation } from "../collection-cache.js";
 import { appendItems } from "../arrays.js";
-import { scanFile, discoveredFile, scannedBytes } from "../scan-progress.js";
+import { scanFile, discoveredFile } from "../scan-progress.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { makeUsageEvent } from "./ccusage-common.js";
@@ -9,7 +9,6 @@ import {
   archivedSqliteSnapshot,
   sourceRoots,
   sqliteRows,
-  storeFiles,
   tableColumns,
 } from "./store-io.js";
 import type { UsageEvent } from "../types.js";
@@ -306,39 +305,80 @@ function metadataInput(hex: string, step: boolean, file: string): Metadata | nul
   }
 }
 
-const T3_ANTIGRAVITY_ROOT = ".t3-showai/userdata/providers/antigravity";
+interface ConversationRoot {
+  directory: string;
+  slotSubdirectory?: string[];
+}
 
-function isT3Conversation(root: string, file: string): boolean {
-  const parts = path.relative(root, file).split(path.sep);
-  return parts.length === 4 && !!parts[0] && parts[1] === "antigravity-acp" && parts[2] === "conversations";
+async function conversationRoots(home: string): Promise<ConversationRoot[]> {
+  const configured = sourceRoots("ANTIGRAVITY_DATA_DIR", home, []);
+  if (configured.length) return Promise.all(configured.map(async root => {
+    const nested = path.join(root, "conversations");
+    const containsConversations = await readSourceInput(nested, async () => {
+      const stat = await fs.stat(physicalSourcePath(nested)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+        throw error;
+      });
+      return stat?.isDirectory() ?? false;
+    }, true);
+    return { directory: containsConversations ? nested : root };
+  }));
+
+  const nodeHome = process.platform === "win32" ? process.env.USERPROFILE || home : home;
+  const xdgHome = process.env.XDG_CONFIG_HOME?.trim() || path.join(home, ".config");
+  const roaming = process.env.APPDATA?.trim() || path.join(process.env.USERPROFILE || home, "AppData/Roaming");
+  const orcaOverride = process.env.ORCA_USER_DATA_PATH?.trim();
+  const t3Override = process.env.T3CODE_HOME?.trim();
+  const t3Profile = ["antigravity-acp", "conversations"];
+  const roots: ConversationRoot[] = [
+    ...[
+      ".gemini/antigravity/conversations",
+      ".gemini/antigravity-cli/conversations",
+      ".gemini/antigravity-ide/conversations",
+      ".gemini/antigravity-backup/conversations",
+      ".gemini/antigravity-acp/conversations",
+      ".config/antigravity/conversations",
+    ].map(relative => ({ directory: path.join(home, relative) })),
+    { directory: path.join(home, ".t3-showai/userdata/providers/antigravity"), slotSubdirectory: t3Profile },
+    { directory: path.join(nodeHome, ".config/antigravity/conversations") },
+    { directory: path.join(xdgHome, "antigravity/conversations") },
+    { directory: path.join(nodeHome, ".gemini/sessions"), slotSubdirectory: ["conversations"] },
+  ];
+  const orcaRoots = [path.join(home, "Library/Application Support/orca"), path.join(xdgHome, "orca"), path.join(roaming, "orca")];
+  if (orcaOverride) orcaRoots.push(expandSourcePath(orcaOverride, nodeHome));
+  for (const root of orcaRoots) roots.push({ directory: path.join(root, "agy-sessions"), slotSubdirectory: ["conversations"] });
+  const t3Roots = [path.join(nodeHome, ".t3")];
+  if (t3Override) t3Roots.push(expandSourcePath(t3Override.replace(/^~\\/, "~/"), nodeHome));
+  for (const root of t3Roots) {
+    for (const profile of ["userdata", "dev"]) {
+      roots.push({ directory: path.join(root, profile, "providers/antigravity"), slotSubdirectory: t3Profile });
+    }
+  }
+  return [...new Map(roots.map(root => [root.directory, root])).values()];
 }
 
 export async function planAntigravity(home: string) {
-  const roots = sourceRoots("ANTIGRAVITY_DATA_DIR", home, [
-    ".gemini/antigravity/conversations",
-    ".gemini/antigravity-cli/conversations",
-    ".gemini/antigravity-ide/conversations",
-    ".gemini/antigravity-backup/conversations",
-    ".gemini/antigravity-acp/conversations",
-    ".config/antigravity/conversations",
-    T3_ANTIGRAVITY_ROOT,
-  ]);
-  const t3Root = path.join(home, T3_ANTIGRAVITY_ROOT);
-  const files = [
-    ...new Set(
-      (
-        await Promise.all(
-          roots.map((root) => storeFiles(
-            root,
-            (file) => file.endsWith(".db") && (root !== t3Root || isT3Conversation(t3Root, file)),
-            root === t3Root ? 3 : undefined,
-          )),
-        )
-      ).flat(),
-    ),
-  ];
+  const roots = await conversationRoots(home);
+  const files: string[] = [];
+  const seenFiles = new Set<string>();
+  for (const { directory, slotSubdirectory = [] } of roots) {
+    const slotParts = (file: string) => path.relative(directory, file).split(path.sep).slice(1);
+    const inConversation = (parts: string[]) => parts.slice(0, slotSubdirectory.length)
+      .every((segment, index) => segment === slotSubdirectory[index]);
+    const discovered = await discoverSourceFiles(directory, file => {
+      if (!file.endsWith(".db")) return false;
+      if (!slotSubdirectory.length) return true;
+      const parts = slotParts(file);
+      return parts.length > slotSubdirectory.length && inConversation(parts);
+    }, Infinity, {
+      seenFiles,
+      descend: slotSubdirectory.length ? file => inConversation(slotParts(file)) : undefined,
+    });
+    discovered.forEach(discoveredFile);
+    appendItems(files, discovered);
+  }
   return {
-    files: files,
+    files,
     collect: async () => {
       const parsed: IdentifiedUsage[] = [];
       const warnings: string[] = [], skippedFiles: string[] = [];
@@ -473,7 +513,7 @@ export async function planAntigravity(home: string) {
         events: mergeAntigravityUsage(parsed),
         source: {
           agent: "antigravity",
-          path: roots.join(","),
+          path: roots.map(root => root.directory).join(","),
           files: files.length,
           exists: files.length > 0,
           ...(warnings.length ? { warnings, skippedFiles } : {}),

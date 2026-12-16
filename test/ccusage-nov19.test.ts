@@ -49,9 +49,10 @@ it("sums every message iteration's TTL split without adding advisor usage", () =
   expect(aggregateEvents(events)[0].cost.totalUsd).toBe("0.116962");
 });
 it.each([null, "n/a", {}, [{ type: "message" }], [{ type: "message", cache_creation: { ephemeral_1h_input_tokens: -1 } }], [...iterations, { type: "message" }]])(
-  "keeps top-level TTL information for incomplete or malformed iterations %j", value => {
+  "uses the top-level one-hour split and remaining five-minute writes for incomplete or malformed iterations %j", value => {
     const event = parseClaudeJsonl(JSON.stringify(advisor(value)), { sourcePath: "/fixture/advisor.jsonl" })[0];
-    expect(event).toMatchObject({ cacheCreationTokens: 12323, cacheCreation5mTokens: 0, cacheCreation1hTokens: 11142 });
+    expect(event).toMatchObject({ cacheCreationTokens: 12323, cacheCreation5mTokens: 1181, cacheCreation1hTokens: 11142 });
+    expect(aggregateEvents([event])[0].cost.totalUsd).toBe("0.116962");
   },
 );
 it.each(["reference", "replacement", "physical", "invalid-name"])("distinguishes %s Codex history from physically copied usage", async kind => {

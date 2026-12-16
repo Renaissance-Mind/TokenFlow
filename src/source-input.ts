@@ -71,8 +71,13 @@ export async function readSourceInput<T>(file: string, action: () => Promise<T>,
 export function expandSourcePath(value: string, root: string): string {
   return value === "~" ? root : value.startsWith("~/") ? path.join(root, value.slice(2)) : value;
 }
-export async function discoverSourceFiles(root: string, accept: (file: string) => boolean, maxDepth = Infinity): Promise<string[]> {
-  const seenDirectories = new Set<string>(), seenFiles = new Set<string>(), files: string[] = [];
+export async function discoverSourceFiles(
+  root: string,
+  accept: (file: string) => boolean,
+  maxDepth = Infinity,
+  { seenFiles = new Set<string>(), descend }: { seenFiles?: Set<string>; descend?: (file: string) => boolean } = {},
+): Promise<string[]> {
+  const seenDirectories = new Set<string>(), files: string[] = [];
   async function visit(directory: string, depth: number): Promise<void> {
     if (depth > maxDepth) return;
     const nativeDirectory = physicalSourcePath(directory);
@@ -88,7 +93,7 @@ export async function discoverSourceFiles(root: string, accept: (file: string) =
       const nativeFile = Buffer.concat([Buffer.isBuffer(nativeDirectory) ? nativeDirectory : Buffer.from(nativeDirectory), Buffer.from(path.sep), entry.name]);
       if (!nativeFile.equals(Buffer.from(file))) physicalPaths.set(file, nativeFile);
       const stat = entry.isSymbolicLink() ? await readSourceInput(file, () => fs.stat(nativeFile), null) : entry;
-      if (stat?.isDirectory()) await readSourceInput(file, () => visit(file, depth + 1), undefined);
+      if (stat?.isDirectory() && (!descend || descend(file))) await readSourceInput(file, () => visit(file, depth + 1), undefined);
       else if (stat?.isFile() && accept(file)) {
         const physicalFile = (await fs.realpath(nativeFile, { encoding: "buffer" })).toString("hex");
         if (!seenFiles.has(physicalFile)) { seenFiles.add(physicalFile); files.push(file); }

@@ -588,6 +588,47 @@ describe("local harness compatibility", () => {
     expect(result.source.warnings).toBeUndefined();
   });
 
+  it("finds Orca, T3 Code and XDG Antigravity conversations, deduplicating linked databases", async () => {
+    const home = await root();
+    delete process.env.ANTIGRAVITY_DATA_DIR;
+    process.env.XDG_CONFIG_HOME = path.join(home, "xdg");
+    process.env.APPDATA = path.join(home, "roaming");
+    process.env.ORCA_USER_DATA_PATH = path.join(home, "orca-dev");
+    process.env.T3CODE_HOME = "~/t3-dev";
+    const folders = [
+      ".config/antigravity/conversations",
+      "xdg/antigravity/conversations",
+      "Library/Application Support/orca/agy-sessions/agent-a/conversations",
+      "xdg/orca/agy-sessions/agent-b/conversations",
+      "roaming/orca/agy-sessions/agent-c/conversations",
+      "orca-dev/agy-sessions/agent-d/conversations",
+      ".gemini/sessions/agent-e/conversations",
+      ".t3/userdata/providers/antigravity/agent-f/antigravity-acp/conversations",
+      "t3-dev/dev/providers/antigravity/agent-g/antigravity-acp/conversations",
+    ];
+    for (const [index, folder] of folders.entries()) {
+      const dir = path.join(home, folder);
+      await fs.mkdir(dir, { recursive: true });
+      const usage = proto([1, 246], [2, 100], [3, 30]);
+      const metadata = proto([1, proto([3, 246], [4, usage], [9, proto([4, proto([1, 1786909042])])])]);
+      sqlite(path.join(dir, `session-${index}.db`), `CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); INSERT INTO gen_metadata VALUES(1,X'${metadata.toString("hex")}');`);
+      sqlite(path.join(path.dirname(dir), "conversation_summaries.db"), "CREATE TABLE conversation_summaries(id TEXT);");
+    }
+    const link = path.join(home, "orca-dev/agy-sessions/alias");
+    await fs.symlink(path.join(home, "xdg/orca/agy-sessions/agent-b"), link, "junction");
+    const result = await collectAntigravity(home);
+    expect(result.source).toMatchObject({ files: folders.length, exists: true });
+    expect(result.source.warnings).toBeUndefined();
+    expect(result.events).toHaveLength(folders.length);
+    expect(result.events.every(event => event.totalTokens === 130)).toBe(true);
+
+    process.env.ANTIGRAVITY_DATA_DIR = path.dirname(path.join(home, folders[0]));
+    const configured = await collectAntigravity(home);
+    expect(configured.source.files).toBe(1);
+    expect(configured.source.warnings).toBeUndefined();
+    expect(configured.events).toHaveLength(1);
+  });
+
   it("lets OpenClaw SQLite win over migrated JSONL while keeping separate sessions", async () => {
     const home = await root();
     const file = path.join(home, "agents/main/agent/openclaw-agent.sqlite");

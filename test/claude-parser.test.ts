@@ -4,6 +4,54 @@ import { aggregateEvents } from "../src/usage-buckets.js";
 import { toUsageSnapshotPayload } from "../src/ingest-payload.js";
 
 describe("Claude Code parser", () => {
+  it("ignores zeroed Claude Code compaction copies with retained cache splits and advisor iterations", () => {
+    // Claude Code 2.1.321 assistant rows from ccusage's compaction regression.
+    const split = { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 };
+    const counters = { input_tokens: 4, output_tokens: 50, cache_read_input_tokens: 100, cache_creation_input_tokens: 1000 };
+    const usage = {
+      ...counters,
+      cache_creation: split,
+      iterations: [
+        { type: "message", ...counters, cache_creation: split },
+        { type: "advisor_message", model: "claude-opus-5", input_tokens: 500, output_tokens: 200 },
+      ],
+    };
+    const original = {
+      timestamp: "2026-12-14T01:00:00Z", sessionId: "original", requestId: "req_advisor_compacted",
+      type: "assistant", message: { id: "msg_advisor_compacted", model: "claude-sonnet-4-20250514", usage },
+    };
+    const continued = {
+      ...original, sessionId: "continued",
+      message: { ...original.message, usage: { ...usage, input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    };
+    const parse = (...rows: object[]) => parseClaudeJsonl(rows.map(row => JSON.stringify(row)).join("\n"), { sourcePath: "/fixture/claude.jsonl" });
+    expect(parse(continued)).toEqual([]);
+    expect(parse(continued, original).map(event => [event.inputTokens, event.outputTokens, event.cacheCreationTokens]))
+      .toEqual([[4, 50, 1000], [500, 200, 0]]);
+    const advisorOnly = { ...continued, message: { ...continued.message, usage: { ...continued.message.usage, cache_creation: {}, iterations: [usage.iterations[1]] } } };
+    expect(parse(advisorOnly)).toMatchObject([{ inputTokens: 500, outputTokens: 200, totalTokens: 700 }]);
+  });
+
+  it("uses the reported cache-write count with an iteration split and rejects unsafe inferred totals", () => {
+    const parse = (usage: object) => parseClaudeJsonl(JSON.stringify({
+      timestamp: "2026-12-14T01:00:00Z",
+      message: { model: "claude-sonnet-4-20250514", usage: { input_tokens: 4, output_tokens: 50, ...usage } },
+    }), { sourcePath: "/fixture/claude.jsonl" });
+    const message = (oneHour: number) => ({ type: "message", cache_creation: { ephemeral_5m_input_tokens: 10, ephemeral_1h_input_tokens: oneHour } });
+    const iterations = [message(20), message(50)];
+    expect(parse({ cache_creation_input_tokens: 100, iterations })).toMatchObject([
+      { cacheCreationTokens: 100, cacheCreation5mTokens: 30, cacheCreation1hTokens: 70, totalTokens: 154 },
+    ]);
+    expect(parse({ iterations })).toMatchObject([
+      { cacheCreationTokens: 90, cacheCreation5mTokens: 20, cacheCreation1hTokens: 70, totalTokens: 144 },
+    ]);
+    const overflow = [message(Number.MAX_SAFE_INTEGER), message(1)];
+    expect(parse({ iterations: overflow })).toEqual([]);
+    expect(parse({ cache_creation_input_tokens: 100, iterations: overflow })).toMatchObject([
+      { cacheCreationTokens: 100, cacheCreation5mTokens: 0, cacheCreation1hTokens: 100, totalTokens: 154 },
+    ]);
+  });
+
   it.each([false, true])("prefers recorded Fast over a Standard copy with TTL details: %s", reverse => {
     const row = (fast: boolean) => ({ timestamp: "2026-05-22T02:34:40Z", sessionId: "s", requestId: "req-speed", message: { id: "msg_speed", model: "claude-opus-4-7", usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 100, speed: fast ? "fast" : "standard", ...(!fast ? { cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 60 } } : {}) } } });
     const events = parseClaudeJsonl((reverse ? [row(true), row(false)] : [row(false), row(true)]).map(row => JSON.stringify(row)).join("\n"), { sourcePath: "/fixture/speed.jsonl" });
