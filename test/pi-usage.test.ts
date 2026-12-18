@@ -1,0 +1,115 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { collectPiStores, parsePiJsonl } from "../src/sources/pi.js";
+import { aggregateEvents } from "../src/usage-buckets.js";
+
+const timestamp = "2026-12-17T00:00:00.000Z";
+const forkTime = "2026-12-17T01:00:00.000Z";
+const session = (id: string) => ({ type: "session", version: 3, id, timestamp });
+const rootEntry = { type: "message", id: "root", parentId: null, timestamp, message: { role: "user", content: "hello" } };
+const usage = (input: number, cost: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input, cost: { total: cost } });
+const assistant = (id: string, parentId: string, input: number, cost: number) => ({
+  type: "message", id, parentId, timestamp,
+  message: { role: "assistant", model: "gpt-5", usage: usage(input, cost) },
+});
+const jsonl = (...rows: object[]) => rows.map(row => JSON.stringify(row)).join("\n");
+const temp: string[] = [];
+afterEach(async () => {
+  for (const dir of temp.splice(0)) await fs.rm(dir, { force: true, recursive: true });
+});
+async function collect(journals: Record<string, object[]>) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tokenflow-pi-"));
+  temp.push(home);
+  const dir = path.join(home, "sessions");
+  await fs.mkdir(dir);
+  for (const [name, rows] of Object.entries(journals)) await fs.writeFile(path.join(dir, name), jsonl(...rows));
+  return (await collectPiStores(home, [dir])).events;
+}
+
+describe("Pi and Oh My Pi usage", () => {
+  it("counts side calls, tool results, summaries and cost-only usage", () => {
+    // The usage carriers from ccusage #2728 match Pi and Oh My Pi journals.
+    const record = { timestamp, provider: "openai", model: "gpt-5" };
+    const events = parsePiJsonl(jsonl(
+      assistant("a", "root", 1, 0.1),
+      { ...record, type: "usage", kind: "cache_warm", usage: usage(2, 0.2) },
+      { ...record, type: "model_usage", purpose: "title", usage: usage(3, 0.3) },
+      { timestamp, type: "message", message: { role: "toolResult", toolCallId: "call-1", usage: usage(4, 0.4) } },
+      { timestamp, type: "compaction", firstKeptEntryId: "a", summary: "summary", usage: usage(5, 0.5) },
+      { timestamp, type: "branch_summary", fromId: "a", summary: "branch", usage: usage(6, 0.6) },
+      { ...record, type: "usage", kind: "extension", usage: usage(0, 0.7) },
+      { ...record, type: "custom", usage: usage(99, 9) },
+    ), { sourcePath: "session.jsonl" });
+    expect(events.map(event => [event.totalTokens, event.recordedCostUsd])).toEqual([
+      [1, "0.1"], [2, "0.2"], [3, "0.3"], [4, "0.4"], [5, "0.5"], [6, "0.6"], [0, "0.7"],
+    ]);
+    expect(events.slice(3, 6).map(event => event.model)).toEqual(["unknown", "unknown", "unknown"]);
+    expect(aggregateEvents(events).reduce((sum, entry) => sum + Number(entry.cost.totalUsd), 0)).toBeCloseTo(2.8);
+  });
+
+  it("matches copied entry IDs on abandoned branches and keeps identical new calls", async () => {
+    const abandoned = assistant("a", "root", 10, 0.1);
+    const active = assistant("b", "root", 20, 0.2);
+    const events = await collect({
+      "parent.jsonl": [session("parent"), rootEntry, abandoned, active],
+      "child.jsonl": [
+        { ...session("child"), parentSession: "parent.jsonl", timestamp: forkTime },
+        rootEntry, abandoned, assistant("own", "a", 20, 0.2),
+      ],
+    });
+    expect(events.filter(event => event.sessionId === "child").map(event => event.messageId)).toEqual(["own"]);
+    expect(events.reduce((sum, event) => sum + event.totalTokens, 0)).toBe(50);
+  });
+
+  it("deduplicates /tan prefixes even when a leading cost-only call becomes free in the copy", async () => {
+    const paid = { type: "usage", kind: "extension", id: "e", parentId: "root", timestamp, model: "gpt-5", usage: usage(0, 0.1) };
+    const warm = { type: "usage", kind: "cache_warm", id: "w", parentId: "e", timestamp, model: "gpt-5", usage: usage(10, 0.2) };
+    const events = await collect({
+      "parent.jsonl": [session("parent"), rootEntry, paid, warm],
+      "child.jsonl": [
+        { ...session("child"), timestamp: forkTime, parentSession: "parent", inheritedThroughEntryId: "w" },
+        rootEntry, { ...paid, usage: usage(0, 0) }, { ...warm, usage: usage(10, 0) }, assistant("own", "w", 20, 0.3),
+      ],
+    });
+    expect(events.filter(event => event.sessionId === "child").map(event => event.messageId)).toEqual(["own"]);
+    expect(events.reduce((sum, event) => sum + event.totalTokens, 0)).toBe(30);
+    expect(events.reduce((sum, event) => sum + Number(event.recordedCostUsd), 0)).toBeCloseTo(0.6);
+  });
+
+  it("matches forked turns that Oh My Pi later journals as discarded model usage", async () => {
+    const events = await collect({
+      "parent.jsonl": [
+        session("parent"), rootEntry,
+        { type: "model_usage", id: "replacement", parentId: "root", timestamp, purpose: "discarded-turn", model: "gpt-5", usage: usage(10, 0.1) },
+        { type: "branch_summary", id: "marker", parentId: "root", timestamp, details: { kind: "discarded-entry-branch", discardedEntryId: "turn" } },
+      ],
+      "child.jsonl": [
+        { ...session("child"), timestamp: forkTime, parentSession: "parent.jsonl" },
+        rootEntry, assistant("turn", "root", 10, 0.1), assistant("own", "turn", 20, 0.2),
+      ],
+    });
+    expect(events.map(event => event.messageId).sort()).toEqual(["own", "replacement"]);
+  });
+
+  it("preserves distinct IDs at the same timestamp and ignores an ID-less migration copy", async () => {
+    const first = assistant("a", "root", 10, 0.1);
+    const events = await collect({
+      "migrated.jsonl": [session("same"), rootEntry, first, assistant("b", "a", 10, 0.1)],
+      "legacy.jsonl": [{ ...session("same"), version: 1 }, { ...first, id: undefined, parentId: undefined }],
+    });
+    expect(events.map(event => event.messageId).sort()).toEqual(["a", "b"]);
+  });
+
+  it("matches separately migrated forks by order only when the carriers also match", async () => {
+    const events = await collect({
+      "parent.jsonl": [session("parent"), { ...rootEntry, id: "old-root" }, assistant("old-a", "old-root", 10, 0.1),
+        assistant("old-b", "old-a", 20, 0.2)],
+      "child.jsonl": [{ ...session("child"), timestamp: forkTime, parentSession: "parent" },
+        { ...rootEntry, id: "new-root" }, assistant("new-a", "new-root", 10, 0.1),
+        { type: "model_usage", id: "new-b", parentId: "new-a", timestamp, model: "gpt-5", usage: usage(20, 0.2) }],
+    });
+    expect(events.filter(event => event.sessionId === "child").map(event => event.messageId)).toEqual(["new-b"]);
+  });
+});

@@ -277,7 +277,7 @@ async function collectUsage(
       events: dedupeTranscriptEvents(events),
       codexOffset,
       codexStatusOffset: additional.length + piStores.sources.filter(source => source.agent !== "pi").length + 1,
-      sourceAccountingRevisions: new Map([["opencode", 4], ...piStores.sources.map(({ agent }) => [agent, 4] as const)]),
+      sourceAccountingRevisions: new Map([["opencode", 4], ...piStores.sources.map(({ agent }) => [agent, 5] as const)]),
       sources: [
         ...additional.map((source) => source.source),
         ...piStores.sources.filter((source) => source.agent !== "pi"),

@@ -1,7 +1,8 @@
 import { readIncrementalJsonl, type CheckpointParser } from "../incremental-jsonl.js";
 import { cachedSource } from "../collection-cache.js";
-import { outputTokensForReplay } from "../token-totals.js";
+import { applyTotalTokenFallback, outputTokensForReplay } from "../token-totals.js";
 import { scanFile } from "../scan-progress.js";
+import { reportSourceIssue } from "../source-input.js";
 import path from "node:path";
 
 import {
@@ -18,7 +19,28 @@ import {
 } from "./ccusage-common.js";
 import type { UsageEvent, AgentSource } from "../types.js";
 import fs from "node:fs/promises";
-import { optionalJson, readStoreLines, storeFiles } from "./store-io.js";
+import { optionalJson, storeFiles } from "./store-io.js";
+
+type PiUsageCarrier = "assistant" | "toolResult" | "usage" | "model_usage" | "compaction" | "branch_summary";
+
+interface PiUsageEntry {
+  id?: string;
+  carrier: PiUsageCarrier;
+  timestamp: string;
+  signature: string;
+  replayCost: string;
+  event: UsageEvent | null;
+}
+
+interface PiParserState {
+  entries: PiUsageEntry[];
+  sessionId: string | null;
+}
+
+interface PiJsonlParser extends JsonlUsageParser {
+  pushRecord(record: Record<string, unknown>): void;
+  snapshot(): PiParserState;
+}
 
 export function parsePiJsonl(
   jsonl: string,
@@ -30,60 +52,89 @@ export function parsePiJsonl(
 export function createPiJsonlParser(
   options: ParseOptions & { agent?: AgentSource },
   saved?: unknown,
-): JsonlUsageParser {
-  const checkpoint = saved as {events:UsageEvent[];sessionId:string|null} | undefined;
-  const events: UsageEvent[] = checkpoint?.events || [];
-  let sessionId = checkpoint?.sessionId || piSessionIdFromPath(options.sourcePath);
+): PiJsonlParser {
+  const checkpoint = saved as PiParserState | undefined;
+  const entries = checkpoint?.entries ?? [];
+  let sessionId = checkpoint?.sessionId ?? piSessionIdFromPath(options.sourcePath);
+
+  function pushRecord(record: Record<string, unknown>): void {
+    if (record.type === "session") {
+      sessionId = stringField(record, "id") ?? sessionId;
+      return;
+    }
+    const entry = piUsageEntry(record, sessionId, options.agent ?? "pi", options.sourcePath);
+    if (entry) entries.push(entry);
+  }
 
   return {
-    snapshot: () => ({ events, sessionId }),
-    pushLine(line: string): void {
-      if (line.includes('"session"')) {
-        const header = JSON.parse(line) as Record<string, unknown>;
-        if (header.type === "session") {
-          sessionId = stringField(header, "id") || sessionId;
-          return;
-        }
-      }
-      if (!line.includes('"usage"') || !line.includes('"message"')) return;
-      const value = JSON.parse(line) as unknown;
-      if (!value || typeof value !== "object" || Array.isArray(value)) return;
-      const record = value as Record<string, unknown>;
-      const type = stringField(record, "type");
-      if (type && type !== "message") return;
-
-      const message = recordField(record, "message");
-      if (stringField(message, "role") !== "assistant") return;
-      const usage = recordField(message, "usage");
-      if (!usage) return;
-
-      const totals = baseTotalsFromRecord(usage, {
-        input: "input",
-        output: "output",
-        cacheRead: "cacheRead",
-        cacheCreation: "cacheWrite",
-        total: "totalTokens",
-      });
-      const cost = recordField(usage, "cost");
-      const event = makeUsageEvent({
-        agent: options.agent || "pi",
-        model: stringField(message, "model"),
-        sessionId,
-        sourcePath: options.sourcePath,
-        timestamp: timestampFromValue(record.timestamp),
-        ...totals,
-        recordedCostUsd: optionalDecimalString(cost?.total),
-      });
-      if (event) {
-        event.messageId = stringField(record, "id") || undefined;
-        events.push(event);
-      }
+    pushRecord,
+    snapshot: () => ({ entries, sessionId }),
+    pushLine(line) {
+      if (!line.includes('"session"') && !line.includes('"usage"') && !line.includes("\\u")) return;
+      const record: unknown = JSON.parse(line);
+      if (isRecord(record)) pushRecord(record);
     },
-
-    finish(): UsageEvent[] {
-      return events;
-    },
+    finish: () => entries.flatMap(({ event }) => event ? [event] : []),
   };
+}
+
+function piUsageCarrier(type: string | null, role: string | null): PiUsageCarrier | null {
+  switch (type) {
+    case null:
+    case "message": return role === "assistant" || role === "toolResult" ? role : null;
+    case "usage":
+    case "model_usage":
+    case "compaction":
+    case "branch_summary": return type;
+    default: return null;
+  }
+}
+
+function piUsageEntry(record: Record<string, unknown>, sessionId: string | null, agent: AgentSource, sourcePath: string): PiUsageEntry | null {
+  const message = recordField(record, "message");
+  const carrier = piUsageCarrier(stringField(record, "type"), stringField(message, "role"));
+  if (!carrier) return null;
+  const source = carrier === "assistant" || carrier === "toolResult" ? message! : record;
+  const usage = recordField(source, "usage");
+  if (!usage && source.usage !== undefined && source.usage !== null) {
+    reportSourceIssue(sourcePath, "Pi usage is not an object");
+    return null;
+  }
+  // Oh My Pi fills an assistant's absent usage when it copies the journal.
+  if (!usage && carrier !== "assistant") return null;
+  const rawTotals = baseTotalsFromRecord(usage, {
+    input: "input", output: "output", cacheRead: "cacheRead", cacheCreation: "cacheWrite", total: "totalTokens",
+  });
+  const totals = applyTotalTokenFallback(rawTotals, rawTotals.totalTokens);
+  if (!Number.isSafeInteger(totals.totalTokens)) {
+    reportSourceIssue(sourcePath, "invalid Pi token total");
+    return null;
+  }
+  const timestamp = timestampFromValue(record.timestamp);
+  const cost = recordField(usage, "cost");
+  if (cost && ["total", "input", "output", "cacheRead", "cacheWrite"].some(key =>
+    typeof cost[key] === "number" && !Number.isFinite(cost[key]))) {
+    reportSourceIssue(sourcePath, "invalid Pi usage cost");
+    return null;
+  }
+  const reportedCost = cost?.total;
+  const recordedCostUsd = typeof reportedCost === "number" || typeof reportedCost === "string"
+    ? optionalDecimalString(reportedCost) : undefined;
+  if (!timestamp) {
+    if (totals.totalTokens || Number(recordedCostUsd) > 0) reportSourceIssue(sourcePath, "invalid usage timestamp");
+    return null;
+  }
+  const id = stringField(record, "id") ?? undefined;
+  const model = stringField(source, "model");
+  const event = makeUsageEvent({ agent, model, sessionId, sourcePath, timestamp, ...totals, recordedCostUsd });
+  if (event && id) event.messageId = id;
+  // The fork copy can fill a missing total using the original cost components.
+  const filledCost = carrier === "assistant" && cost && cost.total == null
+    ? ["input", "output", "cacheRead", "cacheWrite"].reduce((sum, key) => sum + (typeof cost[key] === "number" ? cost[key] : 0), 0)
+    : 0;
+  const signature = JSON.stringify([timestamp, model, totals.inputTokens, outputTokensForReplay(totals),
+    totals.cachedInputTokens, totals.cacheCreationTokens, totals.totalTokens]);
+  return { id, carrier, timestamp, signature, replayCost: recordedCostUsd ?? optionalDecimalString(filledCost) ?? "0", event };
 }
 
 export async function planPiStores(home: string, defaultRoots: string[]) {
@@ -215,16 +266,16 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
           sessions.set(path.resolve(file), session);
         }
         const parents = piParents(sessions, home);
-        const seen = new Map<string, number>();
+        const reported: ReportedPiUsage[] = [];
         for (const [file, session] of sessions) {
           const ancestry = new Set([file]);
           let ancestor = parents.get(file);
-          let valid = session.replay !== null;
+          let valid = session.replayRoots !== null;
           while (ancestor !== undefined) {
             if (
               ancestor === null ||
               ancestry.has(ancestor) ||
-              sessions.get(ancestor)?.replay === null
+              sessions.get(ancestor)?.replayRoots === null
             ) {
               valid = false;
               break;
@@ -235,22 +286,16 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
           const parentFile = parents.get(file);
           const parent = valid && parentFile ? sessions.get(parentFile) : undefined;
           const forkAt = session.header?.timestamp;
-          let copied = 0;
-          if (parent?.replay && forkAt) {
-            copied = piReplayPrefix(session, parent.replay, forkAt);
-            if (parent.replay !== parent.events) copied = Math.max(copied, piReplayPrefix(session, parent.events, forkAt));
-          }
-          for (const event of session.events.slice(copied)) {
-            const identity = `${event.sessionId}|${piUsageKey(event)}|${event.recordedCostUsd ?? ""}`;
-            const previous = seen.get(identity);
-            if (previous === undefined) {
-              seen.set(identity, events.length);
-              events.push(event);
-            } else if (event.outputTokens > events[previous].outputTokens) {
-              events[previous] = event;
-            }
+          const copied = parent && forkAt ? piReplayPrefix(session, parent, forkAt) : 0;
+          const fileIds = new Set(session.entryIds);
+          for (const entry of session.entries.slice(copied)) {
+            if (!entry.event) continue;
+            const event = entry.event;
+            const usage = JSON.stringify([event.sessionId, entry.carrier, entry.signature, event.recordedCostUsd]);
+            reported.push({ event, usage, fileIds });
           }
         }
+        appendPiUsage(events, reported);
         sources.push({
           agent: store.name,
           path: store.roots.join(","),
@@ -266,6 +311,8 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
 interface PiEntryLink {
   id?: string;
   parentId?: string;
+  discardedUsage?: boolean;
+  discardedEntryId?: string;
 }
 
 interface PiSessionHeader {
@@ -276,7 +323,7 @@ interface PiSessionHeader {
 }
 
 interface PiReplayState {
-  parser?: unknown;
+  parser?: PiParserState;
   leading: boolean;
   links: PiEntryLink[];
   header?: PiSessionHeader;
@@ -285,16 +332,49 @@ interface PiReplayState {
 }
 
 interface PiSession {
-  events: UsageEvent[];
-  replay: UsageEvent[] | null;
+  entries: PiUsageEntry[];
+  entryIds: string[];
+  replayRoots: string[] | null;
+  replacedEntries: Array<[string, string]>;
   header?: PiSessionHeader;
   inherited: number;
+}
+
+interface ReportedPiUsage {
+  event: UsageEvent;
+  usage: string;
+  fileIds: Set<string>;
+}
+
+function appendPiUsage(events: UsageEvent[], records: ReportedPiUsage[]): void {
+  const journalIds = new Map<string, Set<string>>();
+  for (const { event, usage } of records) {
+    if (!event.messageId) continue;
+    const ids = journalIds.get(usage) ?? new Set<string>();
+    ids.add(event.messageId);
+    journalIds.set(usage, ids);
+  }
+  const seen = new Map<string, number>();
+  for (const { event, usage, fileIds } of records) {
+    // A migrated copy is identifiable only if the other journal added an ID.
+    const identified = journalIds.get(usage);
+    if (!event.messageId && identified && [...identified].some(id => !fileIds.has(id))) continue;
+    const identity = JSON.stringify([usage, event.messageId]);
+    const previous = seen.get(identity);
+    if (previous === undefined) {
+      seen.set(identity, events.length);
+      events.push(event);
+    } else if (event.outputTokens > events[previous].outputTokens) {
+      events[previous] = event;
+    }
+  }
 }
 
 async function readPiSession(file: string, agent: AgentSource): Promise<PiSession> {
   const create = (saved?: unknown): CheckpointParser => {
     const state: PiReplayState = (saved as PiReplayState | undefined) ?? { leading: true, links: [] };
     const parser = createPiJsonlParser({ sourcePath: file, agent }, state.parser);
+    const entries = parser.snapshot().entries;
     return {
       pushLine(line) {
         const row: unknown = JSON.parse(line);
@@ -308,26 +388,43 @@ async function readPiSession(file: string, agent: AgentSource): Promise<PiSessio
           };
         }
         state.leading = false;
-        parser.pushLine(line);
+        parser.pushRecord(row);
         if (row.type === "session") return;
         const id = stringField(row, "id") ?? undefined;
-        state.links.push({ id, parentId: stringField(row, "parentId") ?? undefined });
+        const link: PiEntryLink = { id, parentId: stringField(row, "parentId") ?? undefined };
+        if (row.type === "model_usage" && row.purpose === "discarded-turn") link.discardedUsage = true;
+        if (row.type === "branch_summary") {
+          const details = recordField(row, "details");
+          if (details?.kind === "discarded-entry-branch") {
+            link.discardedEntryId = stringField(details, "discardedEntryId") ?? undefined;
+          }
+        }
+        state.links.push(link);
         if (id && id === state.header?.inheritedThrough && state.inherited === undefined) {
-          state.inherited = parser.finish().length;
+          state.inherited = entries.length;
         }
         if (row.type === "custom" && row.customType === "tan-fork-boundary") {
-          state.legacyBoundary = parser.finish().length;
+          state.legacyBoundary = entries.length;
         }
       },
       finish: () => parser.finish(),
-      snapshot: () => ({ ...state, parser: parser.snapshot?.() }),
+      snapshot: () => ({ ...state, parser: parser.snapshot() }),
     };
   };
-  const { events, state } = await readIncrementalJsonl(file, create, agent);
-  const { header, links, inherited, legacyBoundary } = state as PiReplayState;
+  const { state } = await readIncrementalJsonl(file, create, agent);
+  const { parser, header, links, inherited, legacyBoundary } = state as PiReplayState;
+  const replacedEntries: Array<[string, string]> = [];
+  for (let index = 1; index < links.length; index++) {
+    const replacement = links[index - 1], marker = links[index];
+    if (replacement.discardedUsage && replacement.id && marker.discardedEntryId && replacement.parentId === marker.parentId) {
+      replacedEntries.push([marker.discardedEntryId, replacement.id]);
+    }
+  }
   return {
-    events,
-    replay: piReplayPath(events, links),
+    entries: parser?.entries ?? [],
+    entryIds: links.flatMap(({ id }) => id ? [id] : []),
+    replayRoots: piReplayRoots(links),
+    replacedEntries,
     header,
     inherited: (header?.inheritedThrough ? inherited : legacyBoundary) ?? 0,
   };
@@ -350,34 +447,32 @@ function piParents(sessions: ReadonlyMap<string, PiSession>, home: string): Map<
   return parents;
 }
 
-function piReplayPrefix(session: PiSession, candidate: UsageEvent[], forkAt: string): number {
+function piReplayPrefix(session: PiSession, parent: PiSession, forkAt: string): number {
+  // A shared root establishes that journal IDs belong to the copied history.
+  const sharedRoot = parent.replayRoots?.some(id => session.replayRoots?.includes(id));
+  const originals = sharedRoot ? new Map(parent.entries.flatMap(entry => entry.id ? [[entry.id, entry] as const] : [])) : null;
+  const replaced = new Map(parent.replacedEntries);
   let copied = 0;
-  for (const original of candidate) {
-    if (original.timestamp > forkAt) continue;
-    const copy = session.events[copied];
-    if (!copy || piUsageKey(copy) !== piUsageKey(original)) break;
-    if (copied >= session.inherited && copy.recordedCostUsd !== original.recordedCostUsd) break;
+  for (const copy of session.entries) {
+    const replacement = originals && copy.id ? replaced.get(copy.id) : undefined;
+    const original = originals
+      ? (copy.id ? originals.get(copy.id) : undefined) ?? (replacement ? originals.get(replacement) : undefined)
+      : parent.entries[copied];
+    if (!original || original.timestamp > forkAt || original.signature !== copy.signature) break;
+    const replacedTurn = replacement && original.id === replacement && original.carrier === "model_usage" && copy.carrier === "assistant";
+    if (original.carrier !== copy.carrier && !replacedTurn) break;
+    if (copied >= session.inherited && original.replayCost !== copy.replayCost) break;
     copied++;
   }
   return copied;
 }
 
-function piUsageKey(event: UsageEvent): string {
-  return [event.timestamp, event.model, event.inputTokens, outputTokensForReplay(event),
-    event.cachedInputTokens, event.cacheCreationTokens, event.totalTokens].join("|");
-}
-
-function piReplayPath(
-  events: UsageEvent[],
-  links: PiEntryLink[],
-): UsageEvent[] | null {
-  if (links.every((link) => !link.id && !link.parentId)) return events;
+function piReplayRoots(links: PiEntryLink[]): string[] | null {
+  if (links.every((link) => !link.id && !link.parentId)) return [];
   const parents = new Map<string, string | undefined>();
-  let leaf: string | undefined;
-  for (const link of links) {
-    if (!link.id || parents.has(link.id)) return null;
-    parents.set(link.id, link.parentId);
-    leaf = link.id;
+  for (const { id, parentId } of links) {
+    if (!id || parents.has(id)) return null;
+    parents.set(id, parentId);
   }
   const validated = new Set<string>();
   for (const start of parents.keys()) {
@@ -390,18 +485,7 @@ function piReplayPath(
     }
     for (const key of lineage) validated.add(key);
   }
-  const byId = new Map(
-    events
-      .filter((event) => event.messageId)
-      .map((event) => [event.messageId!, event]),
-  );
-  const active: UsageEvent[] = [];
-  while (leaf) {
-    const event = byId.get(leaf);
-    if (event) active.push(event);
-    leaf = parents.get(leaf);
-  }
-  return active.reverse();
+  return [...parents].flatMap(([id, parentId]) => parentId ? [] : [id]);
 }
 
 function piSessionIdFromPath(filePath: string): string | null {

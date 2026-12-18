@@ -61,7 +61,7 @@ Home: /Users/alice/.tokenflow
 | Source | Local data read | Notes |
 | --- | --- | --- |
 | Codex | `~/.codex/sessions/**/*.jsonl`, `.jsonl.zst`, and nested `archived_sessions` | Streams plain and Zstandard rollouts, distinguishes referenced history from copied fork usage, and preserves compaction accounting. Recorded Standard/Fast/Flex/Ultrafast tiers take precedence over the selected TOML profile fallback and use server-owned model rates. |
-| Claude Code | `~/.config/claude/projects/**/*.jsonl`, `~/.claude/projects/**/*.jsonl` | Reads project usage, nested AgentProgress and advisor calls. Uses the reported cache-write total and the TTL breakdown from message iterations. Ignores zeroed auto-compaction copies. Supports XDG and explicit config roots. |
+| Claude Code | `~/.config/claude/projects/**/*.jsonl`, `~/.claude/projects/**/*.jsonl` | Reads project usage, nested AgentProgress and advisor calls. Uses the reported cache-write total and the TTL breakdown from message iterations. Skips zeroed auto-compaction copies and records inherited through Agent SDK `forkSession`. Supports XDG and explicit config roots. |
 | Gemini CLI | `~/.gemini/tmp/**/*.{json,jsonl}` | Reads per-request usage, JSONL settlement records and stats; preserves legacy cumulative session parsing. |
 | OpenCode | `~/.local/share/opencode/opencode*.db` and legacy message JSON | Reads legacy and v2 assistant/completed-compaction rows, excludes copied fork rows, and uses uncovered session counters as fallback without overlapping compaction usage. Linked v2 Claude Agent turns already counted in Claude main-thread logs are counted under Claude, including turns that cross midnight. Requires `sqlite3`. |
 | Kimi CLI / Kimi Code | `~/.kimi/sessions/**/wire.jsonl` and `~/.kimi-code/sessions/**/wire.jsonl` | Reads legacy `StatusUpdate.token_usage` and turn-level `usage.record` entries, including nested agents. Session snapshots are excluded. |
@@ -73,7 +73,7 @@ Home: /Users/alice/.tokenflow
 | Hermes | `~/.hermes/state.db` | Requires `sqlite3` on `PATH`. |
 | Kilo | `~/.local/share/kilo/kilo.db` | Requires `sqlite3` on `PATH`. |
 | OpenClaw | JSONL sessions under `~/.openclaw`, `~/.clawdbot`, `~/.moltbot`, and `~/.moldbot`; per-agent `openclaw-agent.sqlite` | Tracks model changes per session; SQLite records take precedence over migrated JSONL copies. |
-| Pi | `~/.pi/agent/sessions/**/*.jsonl` | Reads assistant usage, excludes copied fork prefixes and derived subagent artifacts. Existing ccusage `pi.stores` configuration adds named stores. |
+| Pi | `~/.pi/agent/sessions/**/*.jsonl` | Reads assistant, cache-warming, extension, tool, summary and Oh My Pi `model_usage` records. Skips inherited fork entries and derived subagent artifacts. Existing ccusage `pi.stores` configuration adds named stores. |
 | Grok Build | `~/.grok/sessions/**/updates.jsonl` | Reads completed turns, splits cache-inclusive input, deduplicates event IDs, and preserves recorded billing ticks. |
 | ZCode | `~/.zcode/cli/db/db.sqlite` | Reads completed model-usage ledger rows, supports legacy optional columns and current Z.ai account/builtin plan IDs, and bounds cache slices within inclusive input. |
 | Cline | `~/.cline`, editor global storage, or `CLINE_DATA_DIR` | Reads extension task JSON and CLI session JSON. Splits cache-inclusive CLI input and preserves recorded costs. |

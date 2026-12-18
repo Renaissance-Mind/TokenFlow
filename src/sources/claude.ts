@@ -1,3 +1,4 @@
+import path from "node:path";
 import { normalizeAgentModelForUsage, type UsageModelNormalization } from "../pricing.js";
 import { toUtcHalfHourStart } from "../time.js";
 import type { UsageEvent, UsageTotals } from "../types.js";
@@ -49,6 +50,7 @@ export function createClaudeJsonlParser(options: ParseOptions, saved?: unknown):
         return;
       }
       if (!isRecord(row)) return;
+      const forkedFrom = stringField(recordField(row, "forkedFrom"), "sessionId");
       const progress = recordField(recordField(row, "data"), "message");
       if (!recordField(row, "message") && recordField(progress, "message"))
         row = { ...row, ...progress, sessionId: stringField(row, "sessionId") || stringField(progress, "sessionId") };
@@ -64,6 +66,10 @@ export function createClaudeJsonlParser(options: ParseOptions, saved?: unknown):
       const messageId = stringField(message, "id");
       const requestId = stringField(row, "requestId") || stringField(row, "request_id");
       const sessionId = stringField(row, "sessionId") || stringField(row, "session_id");
+      if (forkedFrom) {
+        const transcriptSession = sessionId ?? claudeTranscriptSession(options.sourcePath);
+        if (transcriptSession && forkedFrom !== transcriptSession) return;
+      }
       const dedupeId = messageId || requestId ? JSON.stringify([
         messageId, requestId,
         ...(requestId ? [] : [sessionId || options.sourcePath, ...(/^(msg_|resp_)/.test(messageId || "") ? [] : [timestamp])]),
@@ -115,6 +121,15 @@ export function createClaudeJsonlParser(options: ParseOptions, saved?: unknown):
       return events;
     },
   };
+}
+
+function claudeTranscriptSession(file: string): string | undefined {
+  const parts = file.split(path.sep);
+  const projectRoot = parts.lastIndexOf("projects", parts.length - 3);
+  const subagents = parts.lastIndexOf("subagents", parts.length - 2);
+  if (subagents > projectRoot + 2) return parts[subagents - 1];
+  if (projectRoot >= 0 && parts.length - projectRoot > 3) return parts.at(-2);
+  return /^(.*)\.jsonl(?:\.zst)?$/.exec(path.basename(file))?.[1];
 }
 
 export function mergeClaudeUsageCopies(existing: UsageEvent, candidate: UsageEvent): UsageEvent {

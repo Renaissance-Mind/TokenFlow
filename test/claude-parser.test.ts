@@ -4,6 +4,21 @@ import { aggregateEvents } from "../src/usage-buckets.js";
 import { toUsageSnapshotPayload } from "../src/ingest-payload.js";
 
 describe("Claude Code parser", () => {
+  it("skips Agent SDK forkSession copies even when the parent transcript is absent", () => {
+    // Wire fields from ccusage's Agent SDK forkSession regression.
+    const timestamp = "2026-12-17T00:00:00Z";
+    const message = { id: "msg_parent", model: "claude-sonnet-4-20250514", usage: { input_tokens: 100, output_tokens: 10 } };
+    const forkedFrom = { sessionId: "session-parent", messageUuid: "uuid-parent" };
+    const copied = { type: "assistant", timestamp, sessionId: "session-fork", forkedFrom, message };
+    const options = { sourcePath: "/fixture/projects/example/session-fork.jsonl" };
+    const parse = (...rows: object[]) => parseClaudeJsonl(rows.map(row => JSON.stringify(row)).join("\n"), options);
+    expect(parse(copied, { ...copied, sessionId: undefined },
+      { sessionId: copied.sessionId, forkedFrom, data: { message: { timestamp, message } } })).toEqual([]);
+    const retained = parse({ ...copied, forkedFrom: { sessionId: "session-fork" } },
+      { ...copied, forkedFrom: { sessionId: 42 }, message: { ...message, id: "msg_new" } });
+    expect(retained.map(event => event.totalTokens)).toEqual([110, 110]);
+  });
+
   it("ignores zeroed Claude Code compaction copies with retained cache splits and advisor iterations", () => {
     // Claude Code 2.1.321 assistant rows from ccusage's compaction regression.
     const split = { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 };
