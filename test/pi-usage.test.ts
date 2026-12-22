@@ -29,6 +29,15 @@ async function collect(journals: Record<string, object[]>) {
 }
 
 describe("Pi and Oh My Pi usage", () => {
+  it("preserves distinct journal timestamps that represent the same instant", async () => {
+    const entry = { ...assistant("unused", "unused", 10, 0.1), id: undefined, parentId: undefined };
+    const utc = { ...entry, timestamp: "2026-01-02T00:00:00.000Z" };
+    const offset = { ...entry, timestamp: "2026-01-02T01:00:00.000+01:00" };
+    const events = await collect({ "session.jsonl": [utc, offset, utc] });
+    expect(events).toHaveLength(2);
+    expect(events.map(event => event.timestamp)).toEqual([utc.timestamp, utc.timestamp]);
+  });
+
   it("counts side calls, tool results, summaries and cost-only usage", () => {
     // The usage carriers from ccusage #2728 match Pi and Oh My Pi journals.
     const record = { timestamp, provider: "openai", model: "gpt-5" };
@@ -107,7 +116,7 @@ describe("Pi and Oh My Pi usage", () => {
       "parent.jsonl": [session("parent"), { ...rootEntry, id: "old-root" }, assistant("old-a", "old-root", 10, 0.1),
         assistant("old-b", "old-a", 20, 0.2)],
       "child.jsonl": [{ ...session("child"), timestamp: forkTime, parentSession: "parent" },
-        { ...rootEntry, id: "new-root" }, assistant("new-a", "new-root", 10, 0.1),
+        { ...rootEntry, id: "new-root" }, { ...assistant("new-a", "new-root", 10, 0.1), timestamp: "2026-12-17T01:00:00.000+01:00" },
         { type: "model_usage", id: "new-b", parentId: "new-a", timestamp, model: "gpt-5", usage: usage(20, 0.2) }],
     });
     expect(events.filter(event => event.sessionId === "child").map(event => event.messageId)).toEqual(["new-b"]);

@@ -27,6 +27,7 @@ interface PiUsageEntry {
   id?: string;
   carrier: PiUsageCarrier;
   timestamp: string;
+  sourceTimestamp: string;
   signature: string;
   replayCost: string;
   event: UsageEvent | null;
@@ -132,9 +133,11 @@ function piUsageEntry(record: Record<string, unknown>, sessionId: string | null,
   const filledCost = carrier === "assistant" && cost && cost.total == null
     ? ["input", "output", "cacheRead", "cacheWrite"].reduce((sum, key) => sum + (typeof cost[key] === "number" ? cost[key] : 0), 0)
     : 0;
-  const signature = JSON.stringify([timestamp, model, totals.inputTokens, outputTokensForReplay(totals),
+  // Pi uses the timestamp written in the journal as part of the call identity.
+  const sourceTimestamp = typeof record.timestamp === "string" ? record.timestamp : timestamp;
+  const signature = JSON.stringify([model, totals.inputTokens, outputTokensForReplay(totals),
     totals.cachedInputTokens, totals.cacheCreationTokens, totals.totalTokens]);
-  return { id, carrier, timestamp, signature, replayCost: recordedCostUsd ?? optionalDecimalString(filledCost) ?? "0", event };
+  return { id, carrier, timestamp, sourceTimestamp, signature, replayCost: recordedCostUsd ?? optionalDecimalString(filledCost) ?? "0", event };
 }
 
 export async function planPiStores(home: string, defaultRoots: string[]) {
@@ -291,7 +294,7 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
           for (const entry of session.entries.slice(copied)) {
             if (!entry.event) continue;
             const event = entry.event;
-            const usage = JSON.stringify([event.sessionId, entry.carrier, entry.signature, event.recordedCostUsd]);
+            const usage = JSON.stringify([event.sessionId, entry.carrier, entry.sourceTimestamp, entry.signature, event.recordedCostUsd]);
             reported.push({ event, usage, fileIds });
           }
         }
@@ -458,7 +461,7 @@ function piReplayPrefix(session: PiSession, parent: PiSession, forkAt: string): 
     const original = originals
       ? (copy.id ? originals.get(copy.id) : undefined) ?? (replacement ? originals.get(replacement) : undefined)
       : parent.entries[copied];
-    if (!original || original.timestamp > forkAt || original.signature !== copy.signature) break;
+    if (!original || original.timestamp > forkAt || original.timestamp !== copy.timestamp || original.signature !== copy.signature) break;
     const replacedTurn = replacement && original.id === replacement && original.carrier === "model_usage" && copy.carrier === "assistant";
     if (original.carrier !== copy.carrier && !replacedTurn) break;
     if (copied >= session.inherited && original.replayCost !== copy.replayCost) break;
