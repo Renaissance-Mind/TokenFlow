@@ -68,7 +68,7 @@ export function localDashboardApi(cache: DashboardCache | null, config: { device
     const at = Date.parse(b.bucketStart);
     return at >= start && at <= end && (!url.searchParams.get("device_id") || url.searchParams.get("device_id") === id)
       && (!url.searchParams.get("agent") || url.searchParams.get("agent") === b.agent)
-      && (!botFilter || botFilter === b.bot)
+      && (!botFilter || botFilter === b.bot || (b.bot ? `${b.agent}:${b.bot}` === botFilter : false))
       && (!url.searchParams.get("model") || url.searchParams.get("model") === b.model);
   });
   if (url.pathname === "/api/usage/summary") {

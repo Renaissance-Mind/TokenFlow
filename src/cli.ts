@@ -31,7 +31,8 @@ import {
 import { collectLocalUsage } from "./file-scan.js";
 import { installAutoSync } from "./scheduler.js";
 import { readPricingCatalog, refreshPricingCatalog } from "./server-pricing-catalog.js";
-import { formatSessionUsage, readCodexSessionUsage } from "./session-usage.js";
+import { formatBotUsage, readBotSessionUsage } from "./bot-usage.js";
+import { formatSessionUsage, readSessionUsage } from "./session-usage.js";
 import { formatStatus, type UnpricedModelStatus } from "./status.js";
 import {
   markSyncPlanUploaded,
@@ -45,7 +46,7 @@ import { desktopAction, runDesktopService } from "./desktop-service.js";
 import { initializeSqliteReader } from "./sources/store-io.js";
 import { aggregateEvents } from "./usage-buckets.js";
 
-type Command = "init" | "login" | "sync" | "status" | "sessions" | "device-name" | "update" | "logout" | "help";
+type Command = "init" | "login" | "sync" | "status" | "sessions" | "bots" | "device-name" | "update" | "logout" | "help";
 
 export async function main(argv: string[]): Promise<void> {
   if (argv[0] === "desktop-service") return runDesktopService();
@@ -72,6 +73,7 @@ export async function main(argv: string[]): Promise<void> {
   if (command === "sync") return cmdSync(rest);
   if (command === "status") return cmdStatus();
   if (command === "sessions") return cmdSessions(rest);
+  if (command === "bots") return cmdBots(rest);
   if (command === "device-name") return cmdDeviceName(rest);
   if (command === "update") return cmdUpdate(rest);
   if (command === "logout") return cmdLogout();
@@ -233,21 +235,49 @@ async function cmdStatus(): Promise<void> {
 async function cmdSessions(argv: string[]): Promise<void> {
   const options = parseOptions(argv);
   if (options.help) {
-    process.stdout.write("Inspect local Codex session and project usage. Defaults to the last 7 calendar days in your time zone.\n" +
-      "Usage: tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--json]\n");
+    process.stdout.write("Inspect local coding session and project usage across agents (Codex, Claude Code, OpenCode, Pi, Antigravity, etc.). Defaults to the last 7 calendar days in your time zone.\n" +
+      "Usage: tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent <agent>] [--json]\n");
     return;
   }
-  for (const key of ["days", "from", "to", "time-zone"]) {
+  for (const key of ["days", "from", "to", "time-zone", "agent"]) {
     if (options[key] === true) throw new Error(`--${key} requires a value`);
   }
   const days = optionString(options, "days");
-  const report = await readCodexSessionUsage({
+  const agent = optionString(options, "agent");
+  const report = await readSessionUsage({
     days: days === undefined ? undefined : Number(days),
     from: optionString(options, "from"),
     to: optionString(options, "to"),
     timeZone: optionString(options, "time-zone"),
+    ...(agent ? { agent } : { allAgents: true }),
   });
   process.stdout.write(options.json === true ? JSON.stringify(report, null, 2) + "\n" : formatSessionUsage(report));
+}
+
+async function cmdBots(argv: string[]): Promise<void> {
+  const options = parseOptions(argv);
+  if (options.help) {
+    process.stdout.write("Inspect local OpenClaw and Hermes bot and session usage. Defaults to the last 7 calendar days in your time zone.\n" +
+      "Usage: tokenflow bots [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent openclaw|hermes] [--bot <id>] [--json]\n");
+    return;
+  }
+  for (const key of ["days", "from", "to", "time-zone", "agent", "bot"]) {
+    if (options[key] === true) throw new Error(`--${key} requires a value`);
+  }
+  const days = optionString(options, "days");
+  const agent = optionString(options, "agent");
+  if (agent !== undefined && agent !== "openclaw" && agent !== "hermes") {
+    throw new Error("--agent for bots must be 'openclaw' or 'hermes'");
+  }
+  const report = await readBotSessionUsage({
+    days: days === undefined ? undefined : Number(days),
+    from: optionString(options, "from"),
+    to: optionString(options, "to"),
+    timeZone: optionString(options, "time-zone"),
+    ...(agent ? { agent } : {}),
+    bot: optionString(options, "bot"),
+  });
+  process.stdout.write(options.json === true ? JSON.stringify(report, null, 2) + "\n" : formatBotUsage(report));
 }
 
 async function cmdUpdate(argv: string[]): Promise<void> {
@@ -291,7 +321,7 @@ async function cmdLogout(): Promise<void> {
 }
 
 function normalizeCommand(command: string): Command {
-  if (["init", "login", "sync", "status", "sessions", "device-name", "update", "logout"].includes(command)) {
+  if (["init", "login", "sync", "status", "sessions", "bots", "device-name", "update", "logout"].includes(command)) {
     return command as Command;
   }
   return "help";
@@ -403,7 +433,8 @@ function printHelp(): void {
       "  tokenflow collect [--watch]",
       "  tokenflow sync",
       "  tokenflow status",
-      "  tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--json]",
+      "  tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent <agent>] [--json]",
+      "  tokenflow bots [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent openclaw|hermes] [--bot <id>] [--json]",
       "  tokenflow update [--source @renaissancemind/tokenflow@latest|/path/to/TokenFlow]",
       "  tokenflow logout",
       "",

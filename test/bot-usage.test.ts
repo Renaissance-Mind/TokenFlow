@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { decompress } from "fzstd";
 import { afterEach, describe, expect, it } from "vitest";
-import { readBotSessionUsage } from "../src/bot-usage.js";
+import { formatBotUsage, readBotSessionUsage } from "../src/bot-usage.js";
 import { collectLocalUsage } from "../src/file-scan.js";
 import { toUsageSnapshotPayload } from "../src/ingest-payload.js";
 import { dashboardCache, localDashboardApi } from "../src/local-dashboard.js";
+import { formatSessionUsage, readSessionUsage } from "../src/session-usage.js";
 import { initializeSqliteReader } from "../src/sources/store-io.js";
 import { aggregateEvents } from "../src/usage-buckets.js";
 
@@ -263,10 +264,137 @@ describe("OpenClaw and Hermes bot usage accounting", () => {
       from: "2026-12-20",
       to: "2026-12-20",
       timeZone: "UTC",
-      agent: "hermes",
-      bot: "coder/telegram",
+      bot: "hermes:coder/telegram",
     });
     expect(singleBot.sessions).toHaveLength(1);
     expect(singleBot.sessions[0].title).toBe("Code Review Bot");
+
+    const cliText = formatBotUsage(drillDown);
+    expect(cliText).toContain("Local bots on this device");
+    expect(cliText).toContain('[Hermes] "coder / telegram" (coder/telegram)');
+    expect(cliText).toContain('"飞书值班群"');
+  });
+
+  it("attributes multi-harness coding sessions (Codex, Claude Code, Pi, OpenCode) to the same project", async () => {
+    const home = await makeTempHome();
+    process.env.TOKENFLOW_SCAN_HOME = home;
+    process.env.TOKENFLOW_HOME = path.join(home, ".tokenusage");
+    process.env.CODEX_HOME = path.join(home, ".codex");
+    process.env.CLAUDE_HOME = path.join(home, ".claude");
+    process.env.PI_AGENT_DIR = path.join(home, ".pi", "agent", "sessions");
+    process.env.OPENCODE_DATA_DIR = path.join(home, ".local", "share", "opencode");
+
+    const sharedRepo = path.join(home, "workspace", "shared-app");
+
+    // 1. Codex session in sharedRepo
+    await fs.mkdir(path.join(home, ".codex", "sessions"), { recursive: true });
+    await fs.writeFile(
+      path.join(home, ".codex", "sessions", "codex-1.jsonl"),
+      [
+        JSON.stringify({ type: "session_meta", timestamp: "2026-12-20T09:00:00Z", payload: { id: "codex-sess-1", cwd: sharedRepo } }),
+        JSON.stringify({
+          timestamp: "2026-12-20T09:01:00Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: { model: "gpt-5", last_token_usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 100, total_tokens: 1100 } },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    // 2. Claude Code session in sharedRepo
+    const claudeProjDir = path.join(home, ".claude", "projects", "-workspace-shared-app");
+    await fs.mkdir(claudeProjDir, { recursive: true });
+    await fs.writeFile(
+      path.join(claudeProjDir, "claude-sess-1.jsonl"),
+      [
+        JSON.stringify({
+          type: "user",
+          sessionId: "claude-sess-1",
+          cwd: sharedRepo,
+          timestamp: "2026-12-20T09:10:00Z",
+          message: { role: "user", content: "Fix cross-device project merging" },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "claude-sess-1",
+          cwd: sharedRepo,
+          timestamp: "2026-12-20T09:11:00Z",
+          requestId: "req_c1",
+          message: {
+            id: "msg_c1",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            usage: { input_tokens: 800, cache_read_input_tokens: 100, output_tokens: 200 },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    // 3. Pi session in sharedRepo
+    const piProjDir = path.join(home, ".pi", "agent", "sessions", "--workspace-shared-app--");
+    await fs.mkdir(piProjDir, { recursive: true });
+    await fs.writeFile(
+      path.join(piProjDir, "pi-sess-1.jsonl"),
+      [
+        JSON.stringify({ type: "session", id: "pi-sess-1", cwd: sharedRepo, timestamp: "2026-12-20T09:20:00Z" }),
+        JSON.stringify({ type: "title", title: "Pi refactor pass", timestamp: "2026-12-20T09:20:05Z" }),
+        JSON.stringify({
+          type: "message",
+          id: "pi-msg-1",
+          timestamp: "2026-12-20T09:21:00Z",
+          message: {
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 150, totalTokens: 650 },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    // 4. OpenCode SQLite session in sharedRepo
+    const ocDir = path.join(home, ".local", "share", "opencode");
+    await fs.mkdir(ocDir, { recursive: true });
+    const ocDb = path.join(ocDir, "opencode.db");
+    sqlite(
+      ocDb,
+      `
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+      INSERT INTO session (id, directory, title, parent_id) VALUES ('oc-sess-1', '${sharedRepo.replaceAll("'", "''")}', 'OpenCode API wiring', NULL);
+      INSERT INTO message (id, session_id, time_created, data) VALUES (
+        'oc-m1',
+        'oc-sess-1',
+        ${Date.parse("2026-12-20T09:30:00Z")},
+        '${JSON.stringify({ model: { id: "gpt-5", providerID: "openai" }, tokens: { input: 400, output: 100, reasoning: 0, cache: { read: 0, write: 0 }, total: 500 } }).replaceAll("'", "''")}'
+      );
+      `,
+    );
+
+    await initializeSqliteReader();
+    const report = await readSessionUsage({
+      from: "2026-12-20",
+      to: "2026-12-20",
+      timeZone: "UTC",
+      allAgents: true,
+    });
+
+    expect(report.agent).toBe("all");
+    expect(report.sessions).toHaveLength(4);
+    expect(report.projects).toHaveLength(1);
+    expect(report.projects[0]).toMatchObject({
+      projectPath: sharedRepo,
+      sessionCount: 4,
+      agents: ["claude", "codex", "opencode", "pi"],
+      totalTokens: 1100 + 1100 + 650 + 500,
+    });
+    expect(report.sessions.find((s) => s.agent === "claude")?.title).toBe("Fix cross-device project merging");
+    expect(report.sessions.find((s) => s.agent === "pi")?.title).toBe("Pi refactor pass");
+    expect(report.sessions.find((s) => s.agent === "opencode")?.title).toBe("OpenCode API wiring");
+
+    const text = formatSessionUsage(report);
+    expect(text).toContain("Local coding sessions on this device");
+    expect(text).toContain("[claude, codex, opencode, pi]");
   });
 });

@@ -4,6 +4,7 @@ import { readCollectionSnapshot } from "./collection-cache.js";
 import { normalizeServerUrl, readConfig } from "./config.js";
 import { collectLocalUsage } from "./file-scan.js";
 import { readPricingCatalog } from "./server-pricing-catalog.js";
+import { formatSessionTokens } from "./session-usage-format.js";
 import { expandSourcePath } from "./source-input.js";
 import { sqliteRows, tableColumns } from "./sources/store-io.js";
 import type { UsageEvent } from "./types.js";
@@ -193,8 +194,21 @@ export async function readBotSessionUsage(
   const collection = snapshot?.collection ?? (await collectLocalUsage(home, undefined, signal));
   signal?.throwIfAborted();
 
+  let filterAgent = options.agent;
+  let filterBot = options.bot?.trim() || undefined;
+  if (filterBot && !filterAgent) {
+    const colon = filterBot.indexOf(":");
+    if (colon > 0) {
+      const candidate = filterBot.slice(0, colon);
+      if (isBotAgent(candidate)) {
+        filterAgent = candidate;
+        filterBot = filterBot.slice(colon + 1) || undefined;
+      }
+    }
+  }
+
   const skippedLogs = collection.sources
-    .filter((source) => isBotAgent(source.agent) && (!options.agent || source.agent === options.agent))
+    .filter((source) => isBotAgent(source.agent) && (!filterAgent || source.agent === filterAgent))
     .reduce((sum, source) => sum + (source.skippedFiles?.length ?? 0), 0);
 
   const matchingEvents: UsageEvent[] = [];
@@ -203,9 +217,9 @@ export async function readBotSessionUsage(
 
   for (const event of collection.events) {
     if (!isBotAgent(event.agent)) continue;
-    if (options.agent && event.agent !== options.agent) continue;
+    if (filterAgent && event.agent !== filterAgent) continue;
     const bot = event.bot || (event.agent === "openclaw" ? "main" : "default/cli");
-    if (options.bot && bot !== options.bot) continue;
+    if (filterBot && bot !== filterBot) continue;
     const at = Date.parse(event.timestamp);
     if (!(at >= start && at <= end)) continue;
     matchingEvents.push(event);
@@ -369,4 +383,41 @@ export async function readBotSessionUsage(
     .sort((a, b) => byUsage(a, b) || b.lastUsedAt.localeCompare(a.lastUsedAt));
 
   return report;
+}
+
+export function formatBotUsage(report: BotUsageReport): string {
+  const amount = (row: BotUsageTotals) => (row.costUsd === null ? "—" : `$${row.costUsd}`);
+  const tokens = (row: BotUsageTotals) => formatSessionTokens(row.totalTokens);
+  const unpriced = (row: BotUsageTotals) =>
+    row.unpricedTokens ? ` · ${formatSessionTokens(row.unpricedTokens)} unpriced tokens` : "";
+  const agentName = (agent: BotAgentKind) => (agent === "openclaw" ? "OpenClaw" : "Hermes");
+
+  const lines = [
+    `Local bots on this device · ${report.from} to ${report.to} (${report.timeZone})`,
+    `Last collection: ${report.scannedAt}`,
+    `${report.bots.length} bots · ${report.sessions.length} sessions · ${tokens(report.totals)} tokens · ${amount(report.totals)} estimated${unpriced(report.totals)}`,
+  ];
+  if (report.skippedLogs) lines.push(`Logs with skipped records: ${report.skippedLogs}`);
+  if (!report.bots.length) return [...lines, "No recorded OpenClaw or Hermes bot usage in this range.", ""].join("\n");
+
+  lines.push("", "Bots");
+  for (const bot of report.bots) {
+    const label = bot.botName && bot.botName !== bot.bot ? `${JSON.stringify(bot.botName)} (${bot.bot})` : JSON.stringify(bot.bot);
+    const modelInfo = bot.models.length ? ` · ${bot.models.join(", ")}` : "";
+    lines.push(
+      `  ${amount(bot)} · ${tokens(bot)} tokens · ${bot.sessionCount} sessions · [${agentName(bot.agent)}] ${label}${modelInfo}${unpriced(bot)}`,
+    );
+  }
+
+  lines.push("", "Sessions");
+  for (const session of report.sessions) {
+    const botLabel = session.botName || session.bot;
+    const idLabel = JSON.stringify(session.sessionId ?? session.sessionKey ?? "Unknown session");
+    const title = session.title ? ` ${JSON.stringify(session.title)}` : "";
+    const models = session.models.length ? ` · ${session.models.join(", ")}` : "";
+    lines.push(
+      `  ${amount(session)} · ${tokens(session)} tokens · [${agentName(session.agent)} · ${botLabel}] ${idLabel}${title}${models}${unpriced(session)}`,
+    );
+  }
+  return [...lines, ""].join("\n");
 }
