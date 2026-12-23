@@ -66,6 +66,8 @@ export interface UsageEvent extends UsageTotals {
   isSidechain?: boolean;
   claudeSessionAliases?: string[];
   agent: AgentSource;
+  bot?: string;
+  botName?: string;
   model: string;
   pricingModel?: string;
   costMultiplier?: string;
@@ -113,6 +115,8 @@ export interface UsageBucket extends UsageTotals {
   serviceTier?: "standard" | "flex" | "ultrafast";
   recordedUsage?: UsageTotals;
   agent: AgentSource;
+  bot?: string;
+  botName?: string;
   model: string;
   pricingModel?: string;
   costMultiplier?: string;

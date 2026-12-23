@@ -23,7 +23,8 @@ export const coverageKey = (row: { agent: string; day: string }): string => `${r
 // Prefix proofs describe transport continuity, not changed accounting data.
 export const coverageFingerprint = (proof: Coverage): string => JSON.stringify({ ...proof,
   sources: proof.sources.map(({ prefix_bytes, prefix_digest, ...source }) => source) });
-const canonicalPath = (file: string): string => file.replace(/\.jsonl\.zst$/, ".jsonl").replace(/\/(?:archived_sessions|sessions)\//, "/rollouts/");
+const isCompressedJsonl = (file: string): boolean => file.endsWith(".zst") && file.includes(".jsonl");
+const canonicalPath = (file: string): string => (isCompressedJsonl(file) ? file.slice(0, -4) : file).replace(/\/(?:archived_sessions|sessions)\//, "/rollouts/");
 export const sourceId = (file: string): string => createHash("sha256").update(canonicalPath(file)).digest("hex");
 
 export async function readCoverageState(home?: string): Promise<CoverageState> {
@@ -75,7 +76,7 @@ export async function collectCoverage(events: UsageEvent[], scannedFiles: string
           if (prior && logical < prior.bytes) prefix.update(buffer.subarray(0, Math.min(buffer.length, prior.bytes - logical)));
           logical += buffer.length;
         };
-        const decoder = file.endsWith(".jsonl.zst") ? new Decompress(consume) : null;
+        const decoder = isCompressedJsonl(file) ? new Decompress(consume) : null;
         if (stat.size) for await (const chunk of createReadStream(physicalSourcePath(file), { end: stat.size - 1 })) {
           const buffer = chunk as Buffer;
           if (decoder) decoder.push(buffer); else consume(buffer);

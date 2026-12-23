@@ -5,16 +5,43 @@ import type { UsageBucket } from "./types.js";
 // session identifiers, credentials, or source paths are stored in this cache.
 export interface DashboardCache {
   scannedAt: string;
-  buckets: Array<Pick<UsageBucket, "agent" | "model" | "bucketStart" | "inputTokens" | "cachedInputTokens" | "outputTokens" | "reasoningOutputTokens" | "cacheCreationTokens" | "totalTokens" | "pricingStatus"> & { costUsd: string }>;
+  buckets: Array<
+    Pick<
+      UsageBucket,
+      | "agent"
+      | "bot"
+      | "botName"
+      | "model"
+      | "bucketStart"
+      | "inputTokens"
+      | "cachedInputTokens"
+      | "outputTokens"
+      | "reasoningOutputTokens"
+      | "cacheCreationTokens"
+      | "totalTokens"
+      | "pricingStatus"
+    > & { costUsd: string }
+  >;
 }
 export function dashboardCache(buckets: UsageBucket[]): DashboardCache {
-  return { scannedAt: new Date().toISOString(), buckets: buckets.map(b => ({
-    agent: b.agent, model: b.model, bucketStart: b.bucketStart,
-    inputTokens: b.inputTokens, cachedInputTokens: b.cachedInputTokens,
-    outputTokens: b.outputTokens, reasoningOutputTokens: b.reasoningOutputTokens,
-    cacheCreationTokens: b.cacheCreationTokens, totalTokens: b.totalTokens,
-    pricingStatus: b.pricingStatus, costUsd: b.cost.totalUsd,
-  })) };
+  return {
+    scannedAt: new Date().toISOString(),
+    buckets: buckets.map((b) => ({
+      agent: b.agent,
+      ...(b.bot ? { bot: b.bot } : {}),
+      ...(b.botName ? { botName: b.botName } : {}),
+      model: b.model,
+      bucketStart: b.bucketStart,
+      inputTokens: b.inputTokens,
+      cachedInputTokens: b.cachedInputTokens,
+      outputTokens: b.outputTokens,
+      reasoningOutputTokens: b.reasoningOutputTokens,
+      cacheCreationTokens: b.cacheCreationTokens,
+      totalTokens: b.totalTokens,
+      pricingStatus: b.pricingStatus,
+      costUsd: b.cost.totalUsd,
+    })),
+  };
 }
 const fields = { input_tokens: "inputTokens", cached_input_tokens: "cachedInputTokens", output_tokens: "outputTokens", reasoning_output_tokens: "reasoningOutputTokens", cache_creation_tokens: "cacheCreationTokens", total_tokens: "totalTokens" } as const;
 const micro = (v: string) => { const [whole, fraction = ""] = v.split("."); return BigInt(whole || "0") * 1_000_000n + BigInt((fraction + "000000").slice(0, 6)); };
@@ -36,22 +63,51 @@ export function localDashboardApi(cache: DashboardCache | null, config: { device
   const { fromDate: from, toDate: to, start, end, timeZone, calendarDays } = range;
   if (url.pathname === "/api/usage/heatmap" && calendarDays > 370) throw new Error("Heatmap date range cannot exceed 370 days");
   if (url.pathname === "/api/usage/hourly" && calendarDays > 92) throw new Error("Hourly date range cannot exceed 92 days");
+  const botFilter = url.searchParams.get("bot");
   const buckets = (cache?.buckets || []).filter(b => {
     const at = Date.parse(b.bucketStart);
     return at >= start && at <= end && (!url.searchParams.get("device_id") || url.searchParams.get("device_id") === id)
       && (!url.searchParams.get("agent") || url.searchParams.get("agent") === b.agent)
+      && (!botFilter || botFilter === b.bot)
       && (!url.searchParams.get("model") || url.searchParams.get("model") === b.model);
   });
   if (url.pathname === "/api/usage/summary") {
     const groups = new Map<string, DashboardCache["buckets"]>();
-    for (const b of buckets) { const k = `${b.agent}|${b.model}`; const group = groups.get(k) || []; group.push(b); groups.set(k, group); }
+    const botGroups = new Map<string, DashboardCache["buckets"]>();
+    for (const b of buckets) {
+      const k = `${b.agent}|${b.model}`;
+      const group = groups.get(k) || [];
+      group.push(b);
+      groups.set(k, group);
+      if (b.bot) {
+        const bk = `${b.agent}\0${b.bot}`;
+        const botGroup = botGroups.get(bk) || [];
+        botGroup.push(b);
+        botGroups.set(bk, botGroup);
+      }
+    }
     const firstDate = buckets.reduce<string | null>((first, bucket) => {
       const day = calendarDate(bucket.bucketStart, timeZone);
       return first === null || day < first ? day : first;
     }, null);
-    return { from: range.fromIso, to: range.toIso, from_date: from, to_date: to, time_zone: timeZone, first_date: firstDate, totals: totals(buckets),
+    return {
+      from: range.fromIso,
+      to: range.toIso,
+      from_date: from,
+      to_date: to,
+      time_zone: timeZone,
+      first_date: firstDate,
+      totals: totals(buckets),
       devices: buckets.length ? [{ device_id: id, device_name: name, last_sync_at: config?.lastSyncAt || null, ...totals(buckets) }] : [],
-      models: [...groups.values()].map(g => ({ agent: g[0].agent, model: g[0].model, ...totals(g) })) };
+      models: [...groups.values()].map((g) => ({ agent: g[0].agent, model: g[0].model, ...totals(g) })),
+      bots: [...botGroups.values()].map((g) => ({
+        agent: g[0].agent,
+        bot: g[0].bot!,
+        bot_name: g.find((item) => item.botName)?.botName ?? null,
+        models: [...new Set(g.map((item) => item.model))].sort(),
+        ...totals(g),
+      })),
+    };
   }
   if (url.pathname === "/api/usage/hourly") {
     const groups = new Map<string, DashboardCache["buckets"]>();

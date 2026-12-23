@@ -24,12 +24,20 @@ import { planAntigravity } from "./sources/antigravity.js";
 import { planCopilot } from "./sources/copilot.js";
 import { parseGeminiSession, createGeminiJsonlParser } from "./sources/gemini.js";
 import { parseGooseSessionRow, type GooseSessionRow } from "./sources/goose.js";
-import { parseHermesSessionRow, type HermesSessionRow } from "./sources/hermes.js";
+import { discoverHermesStores, parseHermesSessionRow, type HermesSessionRow } from "./sources/hermes.js";
 import { parseKiloMessageRow, type KiloMessageRow } from "./sources/kilo.js";
 import { createKimiWireJsonlParser } from "./sources/kimi.js";
 import { outputTokensForReplay } from "./token-totals.js";
 import { parseOpenCodeMessageRow, type OpenCodeMessageRow } from "./sources/opencode.js";
-import { createOpenClawJsonlParser, planOpenClawDatabases, mergeOpenClawStores } from "./sources/openclaw.js";
+import {
+  createOpenClawJsonlParser,
+  mergeOpenClawStores,
+  openClawBotIdFromPath,
+  planOpenClawDatabases,
+  readOpenClawBotNames,
+  readOpenClawCompressedJsonlEvents,
+  resolveOpenClawBotName,
+} from "./sources/openclaw.js";
 import { planPiStores } from "./sources/pi.js";
 import { createQwenChatJsonlParser } from "./sources/qwen.js";
 import type { PricingProfile, UsageEvent } from "./types.js";
@@ -110,7 +118,9 @@ async function collectUsage(
     resolveDataDirs("DROID_SESSIONS_DIR", home, ".factory/sessions"),
   );
   const gooseDbPaths = await existingFiles(resolveGooseDbPaths(home));
-  const hermesDbPaths = await existingFiles(resolveHermesDbPaths(home));
+  const hermesRoots = resolveDataDirs("HERMES_HOME", home, ".hermes");
+  const hermesStores = await discoverHermesStores(hermesRoots);
+  const hermesDbPaths = hermesStores.map((store) => store.dbPath);
   const kiloRoots = await existingDirs(
     resolveDataDirs("KILO_DATA_DIR", home, ".local/share/kilo"),
   );
@@ -164,7 +174,8 @@ async function collectUsage(
     opencodeDataDirs.map((root) => path.join(root, "storage", "message")),
     (file) => file.endsWith(".json"),
   );
-  const openclawPlan = await planOpenClawDatabases(openclawRoots);
+  const openclawBotNames = await readOpenClawBotNames(openclawRoots);
+  const openclawPlan = await planOpenClawDatabases(openclawRoots, openclawBotNames);
   const piPlan = await planPiStores(home, piRoots);
   const otherFiles = [
     ...claudeFiles,
@@ -192,6 +203,9 @@ async function collectUsage(
     ...otherFiles.filter(file => /\.(?:db|sqlite|sqlite3|vscdb)$/.test(file)).map(file => file + "-wal"),
     ...claudeCandidates, ...geminiRoots, ...kimiCandidates, ...qwenRoots, ...ampRoots,
     ...codebuffProjectRoots, ...droidRoots, ...openclawRoots, ...piRoots, ...resolveDshSessionDirs(home),
+    ...openclawRoots.map(root => path.join(root, "openclaw.json")),
+    ...hermesRoots,
+    ...hermesRoots.map(root => path.join(root, "profiles")),
     ...kimiCandidates.map(root => path.join(root, "config.json")),
     ...droidFiles.map(file => file.replace(/\.settings\.json$/, ".jsonl")),
     ...additionalPlans[0].files.map(file => path.join(path.dirname(file), "summary.json")),
@@ -210,7 +224,7 @@ async function collectUsage(
     const sources: SourceStatus[] = others.sources.map(source => ({ ...source }));
     sources.splice(others.codexStatusOffset, 0, await codexSourceStatus(codexHome, codexFiles));
     return { events, pricingProfiles: [], sourceAccountingRevisions: others.sourceAccountingRevisions,
-      sources: applySourceIssues(sources, [["codex", codexFiles], ["claude", claudeFiles], ["gemini", geminiFiles], ["kimi", kimiFiles], ["qwen", qwenFiles], ["amp", ampFiles], ["codebuff", codebuffFiles], ["droid", droidFiles], ["goose", gooseDbPaths], ["hermes", hermesDbPaths], ["kilo", kiloDbPaths], ["openclaw", openclawFiles], ["opencode", opencodeDbPaths], ["dsh", dshPlan.files]]) };
+      sources: applySourceIssues(sources, [["codex", codexFiles], ["claude", claudeFiles], ["gemini", geminiFiles], ["kimi", kimiFiles], ["qwen", qwenFiles], ["amp", ampFiles], ["codebuff", codebuffFiles], ["droid", droidFiles], ["goose", gooseDbPaths], ["hermes", hermesDbPaths], ["kilo", kiloDbPaths], ["openclaw", [...openclawFiles, ...openclawPlan.files]], ["opencode", opencodeDbPaths], ["dsh", dshPlan.files]]) };
   }, settings);
   for (const file of allFiles) tracker?.complete(file);
   tracker?.processing();
@@ -257,13 +271,26 @@ async function collectUsage(
     }
     appendItems(events, latestEventsBySession(droidEvents));
     for (const dbPath of gooseDbPaths) appendItems(events, await scanFile(dbPath, () => cachedSource("goose", [dbPath, dbPath + "-wal"], () => readGooseEvents(dbPath)), []));
-    for (const dbPath of hermesDbPaths) appendItems(events, await scanFile(dbPath, () => cachedSource("hermes", [dbPath, dbPath + "-wal"], () => readHermesEvents(dbPath)), []));
+    for (const store of hermesStores) appendItems(events, await scanFile(store.dbPath, () => cachedSource("hermes-v2", [store.dbPath, store.dbPath + "-wal"], () => readHermesEvents(store.dbPath, store.profile)), []));
     for (const dbPath of kiloDbPaths) appendItems(events, await scanFile(dbPath, () => cachedSource("kilo", [dbPath, dbPath + "-wal"], () => readKiloEvents(dbPath)), []));
     const openclawEvents: UsageEvent[] = [];
-    for (const file of openclawFiles) appendItems(openclawEvents, await scanFile(file, () => cachedSource("openclaw-jsonl", [file], async () => {
-      const fallbackTimestamp = await fileModifiedTimestamp(file);
-      return readJsonlEvents(file, (options, saved) => createOpenClawJsonlParser({ ...options, fallbackTimestamp }, saved));
-    })));
+    for (const file of openclawFiles) {
+      const bot = openClawBotIdFromPath(file);
+      const botName = resolveOpenClawBotName(file, bot, openclawBotNames);
+      const rootForFile = openclawRoots.find((root) => {
+        const resolvedRoot = path.resolve(root);
+        const resolvedFile = path.resolve(file);
+        return resolvedFile === resolvedRoot || resolvedFile.startsWith(resolvedRoot + path.sep);
+      });
+      const deps = [file, ...(rootForFile ? [path.join(rootForFile, "openclaw.json")] : [])];
+      appendItems(openclawEvents, await scanFile(file, () => cachedSource("openclaw-jsonl-v2", deps, async () => {
+        const fallbackTimestamp = await fileModifiedTimestamp(file);
+        if (file.endsWith(".zst")) {
+          return readOpenClawCompressedJsonlEvents(file, { sourcePath: file, fallbackTimestamp, bot, botName });
+        }
+        return readJsonlEvents(file, (options, saved) => createOpenClawJsonlParser({ ...options, fallbackTimestamp, bot, botName }, saved));
+      })));
+    }
     const openclawDatabase = await openclawPlan.collect();
     appendItems(events, mergeOpenClawStores(openclawEvents, openclawDatabase.events));
     const piStores = await piPlan.collect();
@@ -277,7 +304,7 @@ async function collectUsage(
       events: dedupeTranscriptEvents(events),
       codexOffset,
       codexStatusOffset: additional.length + piStores.sources.filter(source => source.agent !== "pi").length + 1,
-      sourceAccountingRevisions: new Map([["opencode", 4], ...piStores.sources.map(({ agent }) => [agent, 6] as const)]),
+      sourceAccountingRevisions: new Map([["opencode", 4], ["openclaw", 4], ["hermes", 4], ...piStores.sources.map(({ agent }) => [agent, 6] as const)]),
       sources: [
         ...additional.map((source) => source.source),
         ...piStores.sources.filter((source) => source.agent !== "pi"),
@@ -728,9 +755,10 @@ async function readGooseEvents(dbPath: string): Promise<UsageEvent[]> {
   return (await Promise.all(rows.map(row => readSourceInput(dbPath, async () => parseGooseSessionRow(row, dbPath), null)))).filter(isUsageEvent);
 }
 
-async function readHermesEvents(dbPath: string): Promise<UsageEvent[]> {
-  const rows = await readSqliteJsonRows<HermesSessionRow>(dbPath, hermesSessionQuery());
-  return (await Promise.all(rows.map(row => readSourceInput(dbPath, async () => parseHermesSessionRow(row, dbPath), null)))).filter(isUsageEvent);
+async function readHermesEvents(dbPath: string, profile?: string): Promise<UsageEvent[]> {
+  const columns = await tableColumns(dbPath, "sessions");
+  const rows = await readSqliteJsonRows<HermesSessionRow>(dbPath, hermesSessionQuery(columns.has("source")));
+  return (await Promise.all(rows.map(row => readSourceInput(dbPath, async () => parseHermesSessionRow(row, dbPath, { profile }), null)))).filter(isUsageEvent);
 }
 
 async function readKiloEvents(dbPath: string): Promise<UsageEvent[]> {
@@ -814,10 +842,11 @@ function gooseSessionQuery(): string {
   ].join(" ");
 }
 
-function hermesSessionQuery(): string {
+function hermesSessionQuery(hasSource = false): string {
   return [
     "SELECT json_object(",
     "'id', id,",
+    hasSource ? "'source', source," : "'source', NULL,",
     "'model', model,",
     "'billing_provider', billing_provider,",
     "'started_at', started_at,",
@@ -986,7 +1015,8 @@ function isOpenClawSessionFile(filePath: string): boolean {
   const name = path.basename(filePath);
   const index = name.indexOf(".jsonl");
   if (index < 0) return false;
-  const suffix = name.slice(index);
+  const plain = name.endsWith(".zst") ? name.slice(0, -4) : name;
+  const suffix = plain.slice(index);
   return suffix === ".jsonl" || suffix.startsWith(".jsonl.deleted.") || suffix.startsWith(".jsonl.reset.");
 }
 

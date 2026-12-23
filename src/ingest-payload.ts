@@ -1,6 +1,9 @@
 import type { UsageBucket } from "./types.js";
 import { resolvePricing } from "./pricing.js";
 
+const RECORDED_USD_PLACES = 11;
+const RECORDED_USD_SCALE = 10n ** BigInt(RECORDED_USD_PLACES);
+
 export interface UnknownReplacementScope {
   agent: string;
   bucket_start: string;
@@ -21,6 +24,8 @@ export interface IngestPayload {
   replace_daily_buckets?: DailyReplacementScope[];
   hourly: Array<{
     agent: string;
+    bot?: string;
+    bot_name?: string;
     model: string;
     granularity: "half_hour";
     bucket_start: string;
@@ -59,12 +64,20 @@ export interface UsageSnapshotSlot {
   pricing_status: "priced" | "unpriced";
 }
 
+export interface UsageSnapshotBot extends UsageSnapshotSlot {
+  bot: string;
+  bot_name?: string;
+  unpriced_buckets: number;
+  slots: UsageSnapshotSlot[];
+}
+
 export interface UsageSnapshotDay extends UsageSnapshotSlot {
   day: string;
   agent: string;
   model: string;
   unpriced_buckets: number;
   slots: UsageSnapshotSlot[];
+  bots?: UsageSnapshotBot[];
 }
 
 export interface UsageSnapshotPayload {
@@ -92,6 +105,8 @@ export function toIngestPayload(
     ...(metadata.replaceDailyBuckets?.length ? { replace_daily_buckets: metadata.replaceDailyBuckets } : {}),
     hourly: buckets.map((bucket) => ({
       agent: bucket.agent,
+      ...(bucket.bot ? { bot: bucket.bot } : {}),
+      ...(bucket.botName ? { bot_name: bucket.botName } : {}),
       model: bucket.model,
       granularity: "half_hour",
       bucket_start: bucket.bucketStart,
@@ -111,64 +126,230 @@ export function toIngestPayload(
   };
 }
 
+function slotIdentityKey(slot: UsageSnapshotSlot): string {
+  return [
+    new Date(slot.bucket_start).toISOString(),
+    typeof slot.pricing_model === "string" ? slot.pricing_model : "",
+    typeof slot.service_tier === "string" ? slot.service_tier : "standard",
+  ].join("\0");
+}
+
+function parseRecordedUsd(value: string): bigint {
+  const [whole, fraction = ""] = value.split(".");
+  return BigInt(whole || "0") * RECORDED_USD_SCALE + BigInt(fraction.padEnd(RECORDED_USD_PLACES, "0").slice(0, RECORDED_USD_PLACES));
+}
+
+function formatRecordedUsd(value: bigint): string {
+  return `${value / RECORDED_USD_SCALE}.${(value % RECORDED_USD_SCALE).toString().padStart(RECORDED_USD_PLACES, "0")}`;
+}
+
+function mergeSnapshotSlots(rows: UsageSnapshotSlot[]): UsageSnapshotSlot {
+  if (rows.length === 1) return rows[0];
+  const base = { ...rows[0] } as UsageSnapshotSlot & Record<string, unknown>;
+  for (const key of Object.keys(base)) {
+    if (key.endsWith("_tokens") || key.endsWith("_cost_usd") || key === "recorded_cost_usd" || key === "recorded_usage") {
+      delete base[key];
+    }
+  }
+  let inputCost = "0.000000";
+  let outputCost = "0.000000";
+  let cacheReadCost = "0.000000";
+  let cacheCreationCost = "0.000000";
+  let totalCost = "0.000000";
+  let pricingStatus: "priced" | "unpriced" = "priced";
+  let recordedTotal = 0n;
+  let hasRecorded = false;
+  const recordedSubset: Record<string, number> = {};
+
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row)) {
+      if (key.endsWith("_tokens") && typeof value === "number") {
+        base[key] = Number(base[key] || 0) + value;
+      }
+    }
+    inputCost = addUsdStrings(inputCost, row.input_cost_usd);
+    outputCost = addUsdStrings(outputCost, row.output_cost_usd);
+    cacheReadCost = addUsdStrings(cacheReadCost, row.cache_read_cost_usd);
+    cacheCreationCost = addUsdStrings(cacheCreationCost, row.cache_creation_cost_usd);
+    totalCost = addUsdStrings(totalCost, row.total_cost_usd);
+    if (row.pricing_status === "unpriced") pricingStatus = "unpriced";
+    if (typeof row.recorded_cost_usd === "string") {
+      hasRecorded = true;
+      recordedTotal += parseRecordedUsd(row.recorded_cost_usd);
+      const sourceUsage = row.recorded_usage || row;
+      for (const [key, value] of Object.entries(sourceUsage)) {
+        if (key.endsWith("_tokens") && typeof value === "number") {
+          recordedSubset[key] = (recordedSubset[key] || 0) + value;
+        }
+      }
+    }
+  }
+
+  base.input_tokens = Number(base.input_tokens || 0);
+  base.cached_input_tokens = Number(base.cached_input_tokens || 0);
+  base.output_tokens = Number(base.output_tokens || 0);
+  base.reasoning_output_tokens = Number(base.reasoning_output_tokens || 0);
+  base.cache_creation_tokens = Number(base.cache_creation_tokens || 0);
+  base.total_tokens = Number(base.total_tokens || 0);
+  base.input_cost_usd = inputCost;
+  base.output_cost_usd = outputCost;
+  base.cache_read_cost_usd = cacheReadCost;
+  base.cache_creation_cost_usd = cacheCreationCost;
+  base.total_cost_usd = totalCost;
+  base.pricing_status = pricingStatus;
+  if (hasRecorded) {
+    base.recorded_cost_usd = formatRecordedUsd(recordedTotal);
+    base.recorded_usage = recordedSubset;
+  }
+  return base;
+}
+
+interface SnapshotRollup {
+  bucket_start: string;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  reasoning_output_tokens: number;
+  cache_creation_tokens: number;
+  total_tokens: number;
+  input_cost_usd: string;
+  output_cost_usd: string;
+  cache_read_cost_usd: string;
+  cache_creation_cost_usd: string;
+  total_cost_usd: string;
+  pricing_status: "priced" | "unpriced";
+  unpriced_buckets: number;
+  slots: UsageSnapshotSlot[];
+}
+
+function summarizeSlots(bucketStart: string, rawSlots: UsageSnapshotSlot[]): SnapshotRollup {
+  const bySlotKey = new Map<string, UsageSnapshotSlot[]>();
+  for (const slot of rawSlots) {
+    const key = slotIdentityKey(slot);
+    const list = bySlotKey.get(key) || [];
+    list.push(slot);
+    bySlotKey.set(key, list);
+  }
+  const slots = [...bySlotKey.values()]
+    .map(mergeSnapshotSlots)
+    .sort((a, b) => a.bucket_start.localeCompare(b.bucket_start) || slotIdentityKey(a).localeCompare(slotIdentityKey(b)));
+
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  let outputTokens = 0;
+  let reasoningOutputTokens = 0;
+  let cacheCreationTokens = 0;
+  let totalTokens = 0;
+  let inputCost = "0.000000";
+  let outputCost = "0.000000";
+  let cacheReadCost = "0.000000";
+  let cacheCreationCost = "0.000000";
+  let totalCost = "0.000000";
+  let unpricedBuckets = 0;
+
+  for (const slot of slots) {
+    inputTokens += slot.input_tokens;
+    cachedInputTokens += slot.cached_input_tokens;
+    outputTokens += slot.output_tokens;
+    reasoningOutputTokens += slot.reasoning_output_tokens;
+    cacheCreationTokens += slot.cache_creation_tokens;
+    totalTokens += slot.total_tokens;
+    inputCost = addUsdStrings(inputCost, slot.input_cost_usd);
+    outputCost = addUsdStrings(outputCost, slot.output_cost_usd);
+    cacheReadCost = addUsdStrings(cacheReadCost, slot.cache_read_cost_usd);
+    cacheCreationCost = addUsdStrings(cacheCreationCost, slot.cache_creation_cost_usd);
+    totalCost = addUsdStrings(totalCost, slot.total_cost_usd);
+    if (slot.pricing_status === "unpriced") unpricedBuckets += 1;
+  }
+
+  return {
+    bucket_start: bucketStart,
+    input_tokens: inputTokens,
+    cached_input_tokens: cachedInputTokens,
+    output_tokens: outputTokens,
+    reasoning_output_tokens: reasoningOutputTokens,
+    cache_creation_tokens: cacheCreationTokens,
+    total_tokens: totalTokens,
+    input_cost_usd: inputCost,
+    output_cost_usd: outputCost,
+    cache_read_cost_usd: cacheReadCost,
+    cache_creation_cost_usd: cacheCreationCost,
+    total_cost_usd: totalCost,
+    pricing_status: unpricedBuckets > 0 ? "unpriced" : "priced",
+    unpriced_buckets: unpricedBuckets,
+    slots,
+  };
+}
+
 export function toUsageSnapshotPayload(
   buckets: UsageBucket[],
   metadata: { deviceName?: string; platform?: string } = {},
 ): UsageSnapshotPayload {
-  const groups = new Map<string, UsageSnapshotDay>();
+  const groups = new Map<
+    string,
+    {
+      day: string;
+      agent: string;
+      model: string;
+      bucketStart: string;
+      slots: UsageSnapshotSlot[];
+      bots: Map<string, { bot: string; botName?: string; slots: UsageSnapshotSlot[] }>;
+    }
+  >();
+
   for (const bucket of buckets) {
     const day = dayKey(bucket.bucketStart);
     const bucketStart = `${day}T00:00:00.000Z`;
     const key = `${day}\0${bucket.agent}\0${bucket.model}`;
     const group =
-      groups.get(key) ||
-      ({
+      groups.get(key) || {
         day,
         agent: bucket.agent,
         model: bucket.model,
-        bucket_start: bucketStart,
-        input_tokens: 0,
-        cached_input_tokens: 0,
-        output_tokens: 0,
-        reasoning_output_tokens: 0,
-        cache_creation_tokens: 0,
-        total_tokens: 0,
-        input_cost_usd: "0.000000",
-        output_cost_usd: "0.000000",
-        cache_read_cost_usd: "0.000000",
-        cache_creation_cost_usd: "0.000000",
-        total_cost_usd: "0.000000",
-        pricing_status: "priced",
-        unpriced_buckets: 0,
-        slots: [],
-      } satisfies UsageSnapshotDay);
+        bucketStart,
+        slots: [] as UsageSnapshotSlot[],
+        bots: new Map<string, { bot: string; botName?: string; slots: UsageSnapshotSlot[] }>(),
+      };
     const slot = snapshotSlot(bucket);
-    group.input_tokens += slot.input_tokens;
-    group.cached_input_tokens += slot.cached_input_tokens;
-    group.output_tokens += slot.output_tokens;
-    group.reasoning_output_tokens += slot.reasoning_output_tokens;
-    group.cache_creation_tokens += slot.cache_creation_tokens;
-    group.total_tokens += slot.total_tokens;
-    group.input_cost_usd = addUsdStrings(group.input_cost_usd, slot.input_cost_usd);
-    group.output_cost_usd = addUsdStrings(group.output_cost_usd, slot.output_cost_usd);
-    group.cache_read_cost_usd = addUsdStrings(group.cache_read_cost_usd, slot.cache_read_cost_usd);
-    group.cache_creation_cost_usd = addUsdStrings(group.cache_creation_cost_usd, slot.cache_creation_cost_usd);
-    group.total_cost_usd = addUsdStrings(group.total_cost_usd, slot.total_cost_usd);
-    if (slot.pricing_status === "unpriced") {
-      group.pricing_status = "unpriced";
-      group.unpriced_buckets += 1;
-    }
     group.slots.push(slot);
+    if (bucket.bot) {
+      const botGroup = group.bots.get(bucket.bot) || {
+        bot: bucket.bot,
+        ...(bucket.botName ? { botName: bucket.botName } : {}),
+        slots: [],
+      };
+      if (bucket.botName) botGroup.botName = bucket.botName;
+      botGroup.slots.push(slot);
+      group.bots.set(bucket.bot, botGroup);
+    }
     groups.set(key, group);
   }
+
+  const daily: UsageSnapshotDay[] = [...groups.values()]
+    .map((group) => {
+      const summary = summarizeSlots(group.bucketStart, group.slots);
+      const bots: UsageSnapshotBot[] = [...group.bots.values()]
+        .map((botGroup) => ({
+          bot: botGroup.bot,
+          ...(botGroup.botName ? { bot_name: botGroup.botName } : {}),
+          ...summarizeSlots(group.bucketStart, botGroup.slots),
+        }))
+        .sort((a, b) => a.bot.localeCompare(b.bot));
+      return {
+        day: group.day,
+        agent: group.agent,
+        model: group.model,
+        ...summary,
+        ...(bots.length > 0 ? { bots } : {}),
+      };
+    })
+    .sort((a, b) => a.bucket_start.localeCompare(b.bucket_start) || a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model));
 
   return {
     ...(metadata.deviceName ? { device_name: metadata.deviceName } : {}),
     ...(metadata.platform ? { platform: metadata.platform } : {}),
     snapshot_version: "daily-v1",
-    daily: [...groups.values()]
-      .map((group) => ({ ...group, slots: group.slots.sort((a, b) => a.bucket_start.localeCompare(b.bucket_start)) }))
-      .sort((a, b) => a.bucket_start.localeCompare(b.bucket_start) || a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model)),
+    daily,
   };
 }
 

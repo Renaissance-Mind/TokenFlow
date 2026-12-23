@@ -16,11 +16,13 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
   for (const event of events) {
     const bucketStart = event.bucketStart;
     const separateTier = event.serviceTier === "flex" || event.serviceTier === "ultrafast" ? event.serviceTier : undefined;
-    const key = `${event.agent}|${event.model}|${event.pricingModel || event.model}|${bucketStart}${separateTier ? `|${separateTier}` : ""}`;
+    const key = `${event.agent}|${event.bot || ""}|${event.model}|${event.pricingModel || event.model}|${bucketStart}${separateTier ? `|${separateTier}` : ""}`;
     const bucket =
       buckets.get(key) ||
       ({
         agent: event.agent,
+        ...(event.bot ? { bot: event.bot } : {}),
+        ...(event.botName ? { botName: event.botName } : {}),
         model: event.model,
         pricingModel: event.pricingModel,
         costMultiplier: event.costMultiplier,
@@ -73,6 +75,7 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
     addTotals(bucket, event);
     addLongContextTotals(bucket, event, eventPricing);
     addFastTotals(bucket, event, eventPricing);
+    if (event.botName) bucket.botName = event.botName;
     bucket.pricingModel ||= event.pricingModel;
     bucket.costMultiplier ||= event.costMultiplier;
     bucket.recordedCostUsd = addRecordedUsdStrings(bucket.recordedCostUsd, event.recordedCostUsd);
@@ -94,7 +97,7 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
   }
 
   return Array.from(buckets.values()).sort((a, b) =>
-    `${a.bucketStart}|${a.agent}|${a.model}`.localeCompare(`${b.bucketStart}|${b.agent}|${b.model}`),
+    `${a.bucketStart}|${a.agent}|${a.bot || ""}|${a.model}`.localeCompare(`${b.bucketStart}|${b.agent}|${b.bot || ""}|${b.model}`),
   );
 }
 

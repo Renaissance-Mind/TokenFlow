@@ -131,6 +131,7 @@ export function bucketSyncKey(bucket: UsageBucket): string {
   const identity = ["half_hour", bucket.agent, bucket.model, bucket.bucketStart];
   if (bucket.pricingModel && bucket.pricingModel !== bucket.model) identity.push(bucket.pricingModel);
   if (bucket.serviceTier === "flex" || bucket.serviceTier === "ultrafast") identity.push(bucket.serviceTier);
+  if (bucket.bot) identity.push(`bot:${bucket.bot}`);
   return identity.join("\t");
 }
 
@@ -138,6 +139,8 @@ export function bucketFingerprint(bucket: UsageBucket): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
+        ...(bucket.bot ? { bot: bucket.bot } : {}),
+        ...(bucket.botName ? { botName: bucket.botName } : {}),
         inputTokens: bucket.inputTokens,
         cachedInputTokens: bucket.cachedInputTokens,
         outputTokens: bucket.outputTokens,

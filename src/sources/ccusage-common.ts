@@ -16,6 +16,8 @@ export interface JsonlUsageParser {
 
 export interface UsageEventParts {
   agent: AgentSource;
+  bot?: string | null;
+  botName?: string | null;
   model: string | null | undefined;
   sessionId: string | null;
   sourcePath: string;
@@ -58,6 +60,8 @@ export function makeUsageEvent(parts: UsageEventParts): UsageEvent | null {
 
   return {
     agent: parts.agent,
+    ...(parts.bot ? { bot: parts.bot } : {}),
+    ...(parts.botName ? { botName: parts.botName } : {}),
     model: normalizedModel.model,
     ...(normalizedModel.pricingModel ? { pricingModel: normalizedModel.pricingModel } : {}),
     sessionId: parts.sessionId,

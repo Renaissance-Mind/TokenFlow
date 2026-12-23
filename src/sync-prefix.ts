@@ -23,7 +23,7 @@ async function prefixDigests(file: string, lengths: number[], signal?: AbortSign
     if (next < offsets.length) hash.update(chunk.subarray(start));
     consumed += chunk.length;
   }
-  const compressed = file.endsWith(".jsonl.zst");
+  const compressed = file.endsWith(".zst") && file.includes(".jsonl");
   const nativePath = physicalSourcePath(file);
   try {
     const stat = await fs.stat(nativePath);

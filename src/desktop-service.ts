@@ -14,6 +14,7 @@ import { aggregateEvents } from "./usage-buckets.js";
 import { getUploadApiTokenStatus, getDeviceStatus, renameDevice } from "./api.js";
 import { installAutoSync } from "./scheduler.js";
 import { setHttpClient } from "./http-client.js";
+import { readBotSessionUsage } from "./bot-usage.js";
 import { readCodexSessionUsage } from "./session-usage.js";
 import { initializeSqliteReader } from "./sources/store-io.js";
 
@@ -27,6 +28,27 @@ export async function desktopAction(action: string, params: Record<string, any> 
     process.once("SIGTERM", cancel);
     try {
       return await readCodexSessionUsage({ from, to, timeZone }, controller.signal);
+    } finally {
+      process.removeListener("SIGTERM", cancel);
+    }
+  }
+  if (action === "bot-usage") {
+    const { from, to, timeZone, agent, bot } = params;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    process.once("SIGTERM", cancel);
+    try {
+      await initializeSqliteReader();
+      return await readBotSessionUsage(
+        {
+          from,
+          to,
+          timeZone,
+          ...(agent === "openclaw" || agent === "hermes" ? { agent } : {}),
+          ...(typeof bot === "string" && bot.trim() ? { bot: bot.trim() } : {}),
+        },
+        controller.signal,
+      );
     } finally {
       process.removeListener("SIGTERM", cancel);
     }
