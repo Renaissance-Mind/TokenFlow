@@ -142,22 +142,43 @@ interface OtelFile {
   rows: Record<string, unknown>[];
   fallback: string;
 }
+
+interface SessionHint {
+  id?: string;
+  priority: number;
+}
+
 function otelRows(files: OtelFile[]): Entry[] {
-  const contexts = new Map<string, { model?: string; session?: string; priority: number }>();
-  const sessionKeys = ["gen_ai.conversation.id", "copilot_chat.session_id", "copilot_chat.chat_session_id", "session.id", "github.copilot.interaction_id", "gen_ai.response.id"];
+  const contexts = new Map<string, { model?: string; session: SessionHint }>();
+  const sessionKeys = ["gen_ai.conversation.id", "copilot_chat.session_id", "copilot_chat.chat_session_id", "session.id"];
   const metadata = (row: Record<string, unknown>) => {
     const a = recordField(row, "attributes") || {};
     const trace = stringField(row, "traceId") || stringField(recordField(row, "spanContext"), "traceId") || undefined;
     const model = stringField(a, "gen_ai.response.model") || stringField(a, "gen_ai.request.model") || undefined;
-    const key = [...sessionKeys.slice(0, 4).reverse(), ...sessionKeys.slice(4)].find(k => stringField(a, k));
-    return { a, trace, model, session: key ? String(a[key]) : undefined, priority: key ? key === "gen_ai.response.id" ? 1 : key === "github.copilot.interaction_id" ? 2 : 3 : 0 };
+    const ids = [...new Set(sessionKeys.flatMap(key => {
+      const id = stringField(a, key);
+      return id ? [id] : [];
+    }))];
+    const interaction = stringField(a, "github.copilot.interaction_id");
+    const response = stringField(a, "gen_ai.response.id");
+    const fallback: SessionHint = interaction ? { id: interaction, priority: 2 }
+      : response ? { id: response, priority: 1 } : { priority: 0 };
+    const explicit = ids.length === 1 ? { id: ids[0], priority: 3 } : undefined;
+    const traceHint = ids.length > 1 ? { priority: 3 } : explicit ?? fallback;
+    return { a, trace, model, callHint: explicit ?? fallback, traceHint };
   };
   for (const { rows } of files) {
     for (const row of rows) {
       const m = metadata(row);
       if (!m.trace) continue;
-      const old = contexts.get(m.trace) || { priority: 0 };
-      contexts.set(m.trace, { model: old.model || m.model, session: m.priority > old.priority ? m.session : old.session, priority: Math.max(m.priority, old.priority) });
+      const old = contexts.get(m.trace);
+      let session = old?.session ?? m.traceHint;
+      if (m.traceHint.priority > session.priority) {
+        session = m.traceHint;
+      } else if (m.traceHint.priority === session.priority && m.traceHint.id !== session.id) {
+        session = { priority: session.priority };
+      }
+      contexts.set(m.trace, { model: old?.model || m.model, session });
     }
   }
   const entries: Entry[] = [];
@@ -171,7 +192,8 @@ function otelRows(files: OtelFile[]): Entry[] {
       : span && (a["gen_ai.operation.name"] === "invoke_agent" || name.startsWith("invoke_agent ")) ? 3 : -1;
     if (rank < 0) return;
     const context = m.trace ? contexts.get(m.trace) : undefined;
-    const session = context && context.priority > m.priority ? context.session : m.session || context?.session;
+    const traceHint = context?.session;
+    const session = traceHint?.id && traceHint.priority > m.callHint.priority ? traceHint.id : m.callHint.id;
     const model = normalizeModel(m.model || context?.model || "unknown");
     const cached = nonNegativeInt(a["gen_ai.usage.cache_read.input_tokens"]);
     const created = nonNegativeInt(a["gen_ai.usage.cache_write.input_tokens"]) || nonNegativeInt(a["gen_ai.usage.cache_creation.input_tokens"]);
@@ -278,7 +300,11 @@ function reconcile(native: Entry[], otel: Entry[], credits: Credit[], records: E
     group.forEach((snapshot, index) => {
       if (!snapshot.shutdown && index < last) return;
       total = Math.max(total, snapshot.total || 0);
-      if (snapshot.shutdown && snapshot.watermark === undefined) known += attributed.get(JSON.stringify([session, Date.parse(snapshot.time)])) || 0;
+      if (snapshot.shutdown && snapshot.watermark === undefined) {
+        const key = JSON.stringify([session, Date.parse(snapshot.time)]);
+        known += attributed.get(key) || 0;
+        attributed.delete(key);
+      }
       points.push({ snapshot, gap: Math.max(0, total - known - (receiptAmounts[index] || 0)) });
     });
     let lasting = Infinity;

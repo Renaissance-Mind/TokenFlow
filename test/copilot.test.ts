@@ -14,6 +14,37 @@ const checkpoint = (id: string, timestamp: string, credits: number) => ({ type: 
 const shutdown = (id: string, timestamp: string, credits: number, modelCredits: number) => ({ type: "session.shutdown", id, timestamp, data: { totalNanoAiu: credits * 1e9, modelMetrics: { "test-model": { usage: { inputTokens: 100, outputTokens: 50 }, totalNanoAiu: modelCredits * 1e9 } } } });
 
 describe("Copilot native local sources", () => {
+  it("consumes model credits once when two shutdowns share a timestamp", async () => {
+    const r = await home();
+    const timestamp = "2026-01-02T10:20:00.000Z";
+    await write(r, [
+      checkpoint("checkpoint", "2026-01-02T10:00:00.000Z", 20),
+      shutdown("first", timestamp, 40, 10),
+      shutdown("second", timestamp, 40, 20),
+    ]);
+    const { events } = await collectCopilot(r);
+    expect(events.filter(event => event.model === "unknown").map(event => event.recordedCostUsd)).toEqual(["0.2"]);
+    expect(events.reduce((total, event) => total + Number(event.recordedCostUsd || 0), 0)).toBeCloseTo(0.4);
+  });
+
+  it.each(["trace", "span"])("uses a call identifier when %s session attributes disagree", async location => {
+    const r = await home();
+    const otel = path.join(r, ".copilot/otel");
+    await fs.mkdir(otel, { recursive: true });
+    const span = { type: "span", traceId: "trace-1", spanId: "span-1", name: "chat test-model", endTime: "2026-01-02T09:00:00.000Z",
+      attributes: { "gen_ai.response.model": "test-model", "gen_ai.response.id": "fallback",
+        "gen_ai.usage.input_tokens": 120, "gen_ai.usage.output_tokens": 30 } };
+    const conflict = { "session.id": "s", "gen_ai.conversation.id": "other-session" };
+    const rows = location === "span"
+      ? [{ ...span, attributes: { ...span.attributes, ...conflict } }]
+      : [{ traceId: "trace-1", attributes: { "session.id": "s" } },
+        { traceId: "trace-1", attributes: { "session.id": "other-session" } }, span];
+    await fs.writeFile(path.join(otel, "trace.jsonl"), rows.map(row => JSON.stringify(row)).join("\n"));
+    await write(r, [shutdown("shutdown", "2026-01-02T09:01:00.000Z", 20, 20)]);
+    const { events } = await collectCopilot(r);
+    expect(events.map(event => event.sessionId).sort()).toEqual(["fallback", "s"]);
+  });
+
   it("uses explicit OTel output from replayed spans and prices disclosed reasoning only up to the remaining total", async () => {
     const r = await home();
     const span = (id: string, response: string, output?: number, reasoning = 0) => ({

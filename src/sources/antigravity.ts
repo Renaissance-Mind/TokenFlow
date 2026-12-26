@@ -147,9 +147,10 @@ function normalizeModel(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   const placeholder = /^model_placeholder_m(\d+)$/i.exec(raw);
   if (placeholder) return modelName(Number(placeholder[1]) + 1000);
-  const effort = /^(gemini (?:3\.[678] flash|[4-9][\w. -]*)) \((low|medium|high|xhigh)\)$/i.exec(raw);
-  if (effort) return `${effort[1]}-${effort[2]}`.toLowerCase().replaceAll(" ", "-");
-  const cleaned = raw.toLowerCase().split("(")[0].trim().replaceAll(" ", "-");
+  const effort = /^(gemini (?:3\.[5678] flash|[4-9][\w. -]*)) \((low|medium|high|xhigh)\)$/i.exec(raw);
+  const extraLow = /^gemini 3\.5 flash \(extra low\)$/i.test(raw);
+  const name = extraLow ? "gemini-3.5-flash-extra-low" : effort ? `${effort[1]}-${effort[2]}` : raw.split("(")[0].trim();
+  const cleaned = name.toLowerCase().replaceAll(" ", "-");
   const aliases: Record<string, string> = {
     "gemini-pro-default": "gemini-3.1-pro",
     "gemini-pro-agent": "gemini-3.1-pro",

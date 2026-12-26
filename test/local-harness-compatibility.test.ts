@@ -142,6 +142,8 @@ describe("local harness compatibility", () => {
     [1532, undefined, "gemini-4-neon-high"],
     [1528, "MODEL_PLACEHOLDER_M528", "gemini-4-hydrogen-xhigh"],
     [1264, undefined, "gemini-3.6-flash-high"],
+    [1901, "Gemini 3.5 Flash (Low)", "gemini-3.5-flash-medium"],
+    [1902, "Gemini 3.5 Flash (Extra Low)", "gemini-3.5-flash-extra-low"],
     [1402, undefined, "claude-opus-5-5"],
     [1402, "model_placeholder_m402", "claude-opus-5-5"],
   ] as const)("attributes Antigravity model %s from native metadata", async (modelId, label, model) => {

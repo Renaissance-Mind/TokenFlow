@@ -25,6 +25,17 @@ describe("dsh Session accounting", () => {
     expect(uploaded).toContain('"agent":"dsh"');
   });
 
+  it("recovers omitted output when the meter reports both aggregate total and input", () => {
+    const events = parse(header(), request,
+      row("assistant/message", 1, { turn: 1, step: 1, usage: { inputTokens: 100, cacheReadTokens: 20, cacheWriteTokens: 10, totalTokens: 180 } }),
+      row("assistant/message", 2, { turn: 1, step: 2, usage: { inputTokens: 100, outputTokens: 0, totalTokens: 150 } }),
+      row("assistant/message", 3, { turn: 1, step: 3, usage: { totalTokens: 7 } }),
+    );
+    expect(events.map(event => [event.outputTokens, event.extraTotalTokens ?? 0, event.totalTokens])).toEqual([
+      [50, 0, 180], [0, 50, 150], [0, 7, 7],
+    ]);
+  });
+
   it("takes the final stream sample and replaces repeated settlements in the same step", () => {
     const attempt = row("assistant/attempt", 1, { turn: 1, step: 1, stream: [
       { type: "chunk", time, chunk: { type: "usage", usage: { inputTokens: 2, outputTokens: 1 } } },

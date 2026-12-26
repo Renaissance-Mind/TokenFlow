@@ -276,7 +276,6 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
           let valid = session.replayRoots !== null;
           while (ancestor !== undefined) {
             if (
-              ancestor === null ||
               ancestry.has(ancestor) ||
               sessions.get(ancestor)?.replayRoots === null
             ) {
@@ -433,19 +432,20 @@ async function readPiSession(file: string, agent: AgentSource): Promise<PiSessio
   };
 }
 
-function piParents(sessions: ReadonlyMap<string, PiSession>, home: string): Map<string, string | null> {
+function piParents(sessions: ReadonlyMap<string, PiSession>, home: string): Map<string, string> {
   const byId = new Map<string, string | null>();
   for (const [file, session] of sessions) {
     const id = session.header?.id;
     if (id) byId.set(id, byId.has(id) ? null : file);
   }
-  const parents = new Map<string, string | null>();
+  const parents = new Map<string, string>();
   for (const [file, session] of sessions) {
     const parent = session.header?.parent;
     if (!parent) continue;
     const resolved = path.resolve(path.dirname(file), parent.replace(/^~(?=\/|$)/, home));
     const id = /^[^/\\]+$/.test(parent) ? byId.get(parent) : undefined;
-    parents.set(file, sessions.has(resolved) ? resolved : id ?? null);
+    const parentFile = sessions.has(resolved) ? resolved : id;
+    if (parentFile) parents.set(file, parentFile);
   }
   return parents;
 }

@@ -113,12 +113,18 @@ export function createDshParser(sourcePath: string, saved?: unknown): DshParser 
         input: "inputTokens", output: "outputTokens", cacheRead: "cacheReadTokens",
         cacheCreation: "cacheWriteTokens", reasoning: "reasoningTokens", total: "totalTokens",
       });
-      if ((totals.reasoningOutputTokens || 0) > (totals.outputTokens || 0)) throw new Error(`Invalid dsh reasoning subset in ${sourcePath}`);
+      const input = usage.inputTokens;
+      const inferredOutput = usage.outputTokens == null && typeof input === "number" && Number.isSafeInteger(input) && input >= 0;
+      // dsh totals sum ordinary input, cache reads, cache writes, and output.
+      const output = inferredOutput
+        ? Math.max(0, totals.totalTokens - totals.inputTokens - totals.cachedInputTokens - totals.cacheCreationTokens)
+        : totals.outputTokens;
+      if (totals.reasoningOutputTokens > output) throw new Error(`Invalid dsh reasoning subset in ${sourcePath}`);
       const event = makeUsageEvent({
         agent: "dsh", model: selectedModel,
         sessionId, sourcePath, timestamp,
         ...totals,
-        outputTokens: (totals.outputTokens || 0) - (totals.reasoningOutputTokens || 0),
+        outputTokens: output - totals.reasoningOutputTokens,
       });
       if (event && selectedProvider && selectedModel && !["deepseek-official", "deepseek-account"].includes(selectedProvider))
         event.pricingModel = selectedModel.startsWith(`${selectedProvider}/`) ? selectedModel : `${selectedProvider}/${selectedModel}`;

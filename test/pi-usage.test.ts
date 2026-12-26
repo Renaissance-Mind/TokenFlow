@@ -72,6 +72,24 @@ describe("Pi and Oh My Pi usage", () => {
     expect(events.reduce((sum, event) => sum + event.totalTokens, 0)).toBe(50);
   });
 
+  it("deduplicates a grandchild against its available parent when the root journal is missing", async () => {
+    const rootCall = assistant("a", "root", 1000, 0.1);
+    const forkCall = { ...assistant("b", "a", 200, 0.2), timestamp: "2026-12-17T01:00:03.000Z" };
+    const childCall = { ...assistant("c", "b", 300, 0.3), timestamp: "2026-12-17T02:00:03.000Z" };
+    const events = await collect({
+      "fork.jsonl": [
+        { ...session("fork"), parentSession: "archived-root", timestamp: forkTime },
+        rootEntry, rootCall, forkCall,
+      ],
+      "chain.jsonl": [
+        { ...session("chain"), parentSession: "fork", timestamp: "2026-12-17T02:00:00.000Z" },
+        rootEntry, rootCall, forkCall, childCall,
+      ],
+    });
+    expect(events.filter(event => event.sessionId === "chain").map(event => event.inputTokens)).toEqual([300]);
+    expect(events.reduce((sum, event) => sum + event.totalTokens, 0)).toBe(1500);
+  });
+
   it("deduplicates /tan prefixes even when a leading cost-only call becomes free in the copy", async () => {
     const paid = { type: "usage", kind: "extension", id: "e", parentId: "root", timestamp, model: "gpt-5", usage: usage(0, 0.1) };
     const warm = { type: "usage", kind: "cache_warm", id: "w", parentId: "e", timestamp, model: "gpt-5", usage: usage(10, 0.2) };
