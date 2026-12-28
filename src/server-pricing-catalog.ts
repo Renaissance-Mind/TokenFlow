@@ -3,7 +3,7 @@ import { tokenFlowFetch, type HttpResponse } from "./http-client.js";
 import os from "node:os";
 import path from "node:path";
 import { tokenUsageDir } from "./config.js";
-import type { PricingProfile } from "./types.js";
+import type { PricingProfile, PricingRate } from "./types.js";
 
 export interface PricingCatalog {
   version: string;
@@ -24,6 +24,45 @@ const rateFields = [
   "cacheCreation1hUsdPerMillion",
   "cacheCreation1hAbove200kUsdPerMillion",
 ] as const;
+
+function parseRates(row: Record<string, unknown>, requireBase: boolean): Partial<PricingRate> {
+  const rates: Partial<PricingRate> = {};
+  for (const [index, key] of rateFields.entries()) {
+    const rate = row[key];
+    if (rate === undefined && (!requireBase || index >= 4)) continue;
+    if (typeof rate !== "string" || !rate.trim() || !Number.isFinite(Number(rate)) || Number(rate) < 0) {
+      throw new Error(`Invalid server pricing rate: ${key}`);
+    }
+    rates[key] = rate;
+  }
+  const threshold = row.longContextThresholdTokens;
+  if (threshold !== undefined) {
+    if (typeof threshold !== "number" || !Number.isSafeInteger(threshold) || threshold <= 0) {
+      throw new Error("Invalid server pricing context threshold");
+    }
+    rates.longContextThresholdTokens = threshold;
+  }
+  return rates;
+}
+
+function parseHistory(raw: unknown): NonNullable<PricingProfile["history"]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid server pricing history");
+  const history = raw as Record<string, unknown>;
+  const vendor = history.vendor;
+  if ((vendor !== "openai" && vendor !== "anthropic") || !Array.isArray(history.periods) || !history.periods.length) {
+    throw new Error("Invalid server pricing history");
+  }
+  let previous = 0;
+  const periods = history.periods.map((value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid server pricing period");
+    const { until, rates } = value as Record<string, unknown>;
+    if (typeof until !== "number" || !Number.isSafeInteger(until) || until <= previous ||
+        !rates || typeof rates !== "object" || Array.isArray(rates)) throw new Error("Invalid server pricing period");
+    previous = until;
+    return { until, rates: parseRates(rates as Record<string, unknown>, false) };
+  });
+  return { vendor, periods };
+}
 
 export function parsePricingCatalog(value: unknown): PricingCatalog {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -48,28 +87,9 @@ export function parsePricingCatalog(value: unknown): PricingCatalog {
     const profile: Record<string, unknown> = {
       modelId: row.modelId,
       displayName: row.displayName,
+      ...parseRates(row, true),
     };
-    for (const key of rateFields) {
-      const rate = row[key];
-      if (rate === undefined && rateFields.indexOf(key) >= 4) continue;
-      if (
-        typeof rate !== "string" ||
-        !rate.trim() ||
-        !Number.isFinite(Number(rate)) ||
-        Number(rate) < 0
-      )
-        throw new Error(`Invalid server pricing rate: ${key}`);
-      profile[key] = rate;
-    }
-    if (row.longContextThresholdTokens !== undefined) {
-      if (
-        typeof row.longContextThresholdTokens !== "number" ||
-        !Number.isSafeInteger(row.longContextThresholdTokens) ||
-        row.longContextThresholdTokens <= 0
-      )
-        throw new Error("Invalid server pricing context threshold");
-      profile.longContextThresholdTokens = row.longContextThresholdTokens;
-    }
+    if (row.history !== undefined) profile.history = parseHistory(row.history);
     if (row.pricingSource !== undefined) {
       if (!["litellm", "models.dev", "curated", "supplemental"].includes(String(row.pricingSource))) throw new Error("Invalid pricing source");
       profile.pricingSource = row.pricingSource;

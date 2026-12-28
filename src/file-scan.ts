@@ -9,7 +9,7 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 
 import { parseAmpThread } from "./sources/amp.js";
-import { createClaudeJsonlParser, mergeClaudeUsageCopies } from "./sources/claude.js";
+import { createClaudeJsonlParser, dropClaudeReplayCopies, mergeClaudeUsageCopies } from "./sources/claude.js";
 import { planCline } from "./sources/cline.js";
 import { createCodexJsonlParser, type CodexCheckpoint } from "./sources/codex.js";
 import { CodexReplay, type CodexSession } from "./sources/codex-replay.js";
@@ -304,7 +304,7 @@ async function collectUsage(
       events: dedupeTranscriptEvents(events),
       codexOffset,
       codexStatusOffset: additional.length + piStores.sources.filter(source => source.agent !== "pi").length + 1,
-      sourceAccountingRevisions: new Map([["opencode", 4], ["openclaw", 4], ["hermes", 4], ...piStores.sources.map(({ agent }) => [agent, 7] as const)]),
+      sourceAccountingRevisions: new Map([["opencode", 4], ["openclaw", 4], ["hermes", 4], ...piStores.sources.map(({ agent }) => [agent, 8] as const)]),
       sources: [
         ...additional.map((source) => source.source),
         ...piStores.sources.filter((source) => source.agent !== "pi"),
@@ -986,9 +986,10 @@ function dedupeTranscriptEvents(events: UsageEvent[]): UsageEvent[] {
     seen.set(key, kept.length); kept.push(event);
   }
   // Native wrapper links are local evidence; match only counted main-thread UTC days.
-  const counted = new Set(kept.flatMap(event => event.agent === "claude" && !event.isSidechain
+  const settled = dropClaudeReplayCopies(kept);
+  const counted = new Set(settled.flatMap(event => event.agent === "claude" && !event.isSidechain
     ? [...(event.claudeSessionAliases || []), ...(event.sessionId ? [event.sessionId] : [])] : []));
-  return kept.filter(event => event.agent !== "opencode" || !event.nativeClaudeSessionId
+  return settled.filter(event => event.agent !== "opencode" || !event.nativeClaudeSessionId
     || !counted.has(event.nativeClaudeSessionId));
 }
 

@@ -10,6 +10,48 @@ import { toUsageSnapshotPayload } from "../src/ingest-payload.js";
 const originalEnv = { ...process.env };
 const homes: string[] = [];
 afterEach(async () => { process.env = { ...originalEnv }; for (const home of homes.splice(0)) await fs.rm(home, { recursive: true, force: true }); });
+
+describe("Claude transcript reconciliation", () => {
+  const timestamp = "2026-09-15T12:00:00Z";
+  const sessionId = "session-a";
+  const row = (requestId: string | undefined, output: number, sidechain = false, at = timestamp) => ({
+    timestamp: at, sessionId, requestId, isSidechain: sidechain,
+    message: { id: "msg-a", model: "claude-sonnet-4-20250514",
+      stop_reason: sidechain ? "end_turn" : null,
+      usage: { input_tokens: 100, output_tokens: output } },
+  });
+  async function collect(files: Record<string, object[]>) {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "tokenflow-claude-replay-"));
+    homes.push(home);
+    process.env = { PATH: originalEnv.PATH, TMPDIR: os.tmpdir() };
+    for (const [name, rows] of Object.entries(files)) {
+      const file = path.join(home, ".claude/projects/project-a", name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, rows.map(value => JSON.stringify(value)).join("\n"));
+    }
+    return (await collectLocalUsage(home)).events.filter(event => event.agent === "claude");
+  }
+  it("keeps a completed subagent response and the parent transcript's identity", async () => {
+    const progress = { type: "progress", sessionId, data: { type: "agent_progress", message: row("req-a", 1) } };
+    const events = await collect({
+      "session-a.jsonl": [progress, row(undefined, 1)],
+      "session-a/subagents/agent-a.jsonl": [row("req-a", 41, true, "2026-09-15T12:00:02Z")],
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ sessionId, inputTokens: 100, outputTokens: 41 });
+    expect(events[0].sourcePath).toMatch(/project-a\/session-a\.jsonl$/);
+  });
+  it("links sidechain copies across sessions without dropping a separate parent request", async () => {
+    const primary = { ...row("primary", 2), costUSD: 1.5 };
+    const repeated = { ...row("replay", 2, true), costUSD: 3.5 };
+    const events = await collect({
+      "session-a.jsonl": [{ ...primary, isSidechain: true }, { ...repeated, sessionId: "session-b" }, repeated, primary, primary,
+        { ...row("separate", 9, false, "2026-09-15T12:00:05Z"), costUSD: 4 }],
+    });
+    expect(events.map(event => [event.outputTokens, event.recordedCostUsd])).toEqual([[2, "1.5"], [9, "4"]]);
+  });
+});
+
 // Native SQLite and JSONL schemas from ccusage 72b8ad4 unified Claude Agent fixtures.
 describe("OpenCode Claude Agent source deduplication", () => {
   it.each([

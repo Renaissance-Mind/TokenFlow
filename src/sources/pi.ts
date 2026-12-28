@@ -2,7 +2,7 @@ import { readIncrementalJsonl, type CheckpointParser } from "../incremental-json
 import { cachedSource } from "../collection-cache.js";
 import { applyTotalTokenFallback, outputTokensForReplay } from "../token-totals.js";
 import { scanFile } from "../scan-progress.js";
-import { reportSourceIssue } from "../source-input.js";
+import { physicalSourcePath, readSourceInput, reportSourceIssue } from "../source-input.js";
 import path from "node:path";
 
 import {
@@ -22,6 +22,14 @@ import fs from "node:fs/promises";
 import { optionalJson, storeFiles } from "./store-io.js";
 
 type PiUsageCarrier = "assistant" | "toolResult" | "usage" | "model_usage" | "compaction" | "branch_summary";
+const piPricingProviders = new Map([
+  ["openai_codex", "openai"],
+  ["google", "gemini"],
+  ["google_vertex", "vertex_ai"],
+  ["google_vertex_ai", "vertex_ai"],
+  ["vertex", "vertex_ai"],
+  ["vertexai", "vertex_ai"],
+]);
 
 interface PiUsageEntry {
   id?: string;
@@ -29,6 +37,7 @@ interface PiUsageEntry {
   timestamp: string;
   sourceTimestamp: string;
   signature: string;
+  filledSignature?: string;
   replayCost: string;
   event: UsageEvent | null;
 }
@@ -128,16 +137,38 @@ function piUsageEntry(record: Record<string, unknown>, sessionId: string | null,
   const id = stringField(record, "id") ?? undefined;
   const model = stringField(source, "model");
   const event = makeUsageEvent({ agent, model, sessionId, sourcePath, timestamp, ...totals, recordedCostUsd });
-  if (event && id) event.messageId = id;
+  if (event) {
+    if (id) event.messageId = id;
+    const provider = stringField(source, "provider")?.trim().toLowerCase().replaceAll("-", "_");
+    if (model && provider && provider !== "unknown" && /^[a-z0-9][a-z0-9_.-]*$/.test(provider)) {
+      const prefix = piPricingProviders.get(provider) ?? provider;
+      const slash = model.indexOf("/");
+      const owner = slash > 0 && slash < model.length - 1 ? model.slice(0, slash).toLowerCase().replaceAll("-", "_") : "";
+      const directModel = owner === prefix || owner === provider ? model.slice(slash + 1) : model;
+      event.pricingModel = `${prefix}/${directModel}`;
+    }
+  }
+  const fillsUsage = carrier === "assistant" &&
+    (["input", "output", "cacheRead", "cacheWrite", "totalTokens"].some(key => usage?.[key] === undefined) ||
+     ["input", "output", "cacheRead", "cacheWrite", "total"].some(key => cost?.[key] === undefined));
   // The fork copy can fill a missing total using the original cost components.
-  const filledCost = carrier === "assistant" && cost && cost.total == null
+  const filledCost = fillsUsage && cost && cost.total == null
     ? ["input", "output", "cacheRead", "cacheWrite"].reduce((sum, key) => sum + (typeof cost[key] === "number" ? cost[key] : 0), 0)
     : 0;
   // Pi uses the timestamp written in the journal as part of the call identity.
   const sourceTimestamp = typeof record.timestamp === "string" ? record.timestamp : timestamp;
-  const signature = JSON.stringify([model, totals.inputTokens, outputTokensForReplay(totals),
-    totals.cachedInputTokens, totals.cacheCreationTokens, totals.totalTokens]);
-  return { id, carrier, timestamp, sourceTimestamp, signature, replayCost: recordedCostUsd ?? optionalDecimalString(filledCost) ?? "0", event };
+  const signatureFor = (counts: typeof totals) => JSON.stringify([model, counts.inputTokens, outputTokensForReplay(counts),
+    counts.cachedInputTokens, counts.cacheCreationTokens, counts.totalTokens]);
+  const orchestration = recordField(usage, "orchestration");
+  const extra = fillsUsage && usage?.totalTokens == null
+    ? ["input", "cacheRead", "output"].reduce((sum, key) => {
+      const value = orchestration?.[key];
+      return sum + (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0);
+    }, 0) : 0;
+  const filledSignature = extra && Number.isSafeInteger(totals.totalTokens + extra)
+    ? signatureFor(applyTotalTokenFallback(totals, totals.totalTokens + extra)) : undefined;
+  return { id, carrier, timestamp, sourceTimestamp, signature: signatureFor(totals), filledSignature,
+    replayCost: recordedCostUsd ?? optionalDecimalString(filledCost) ?? "0", event };
 }
 
 export async function planPiStores(home: string, defaultRoots: string[]) {
@@ -237,7 +268,7 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
     }
     stores.push({ name: store.name, roots });
   }
-  const planned = await Promise.all(
+  const discovered = await Promise.all(
     stores.map(async (store) => {
       const files = (
         await Promise.all(
@@ -254,8 +285,35 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
       return { ...store, files };
     }),
   );
+  const owners = new Map<string, { store: string; file: string }>();
+  const journalStores = await Promise.all(discovered.map(async store => {
+    const entries = await Promise.all(store.files.map(async file => ({
+      file,
+      stat: await readSourceInput(file, () => fs.stat(physicalSourcePath(file), { bigint: true }), null),
+    })));
+    return { ...store, entries };
+  }));
+  const planned = journalStores.map(store => {
+    const files: string[] = [];
+    const aliases = new Map<string, string>();
+    for (const { file, stat } of store.entries) {
+      const absolute = path.resolve(file);
+      const key = stat?.ino ? `${stat.dev}:${stat.ino}` : absolute;
+      const owner = owners.get(key);
+      if (owner && owner.store !== store.name) {
+        throw new Error(`Pi stores "${owner.store}" and "${store.name}" share a transcript`);
+      }
+      if (owner) aliases.set(absolute, owner.file);
+      else {
+        owners.set(key, { store: store.name, file: absolute });
+        files.push(file);
+      }
+    }
+    return { name: store.name, roots: store.roots, files, aliases };
+  });
   return {
-    files: planned.flatMap((store) => store.files),
+    // Retain alias paths in source coverage so a previous scan can clear their duplicate usage.
+    files: discovered.flatMap((store) => store.files),
     collect: async () => {
       const events: UsageEvent[] = [];
       const sources = [];
@@ -268,7 +326,7 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
           ));
           sessions.set(path.resolve(file), session);
         }
-        const parents = piParents(sessions, home);
+        const parents = piParents(sessions, home, store.aliases);
         const reported: ReportedPiUsage[] = [];
         for (const [file, session] of sessions) {
           const ancestry = new Set([file]);
@@ -293,7 +351,7 @@ export async function planPiStores(home: string, defaultRoots: string[]) {
           for (const entry of session.entries.slice(copied)) {
             if (!entry.event) continue;
             const event = entry.event;
-            const usage = JSON.stringify([event.sessionId, entry.carrier, entry.sourceTimestamp, entry.signature, event.recordedCostUsd]);
+            const usage = JSON.stringify([event.sessionId, entry.carrier, entry.sourceTimestamp, entry.signature, event.pricingModel, event.recordedCostUsd]);
             reported.push({ event, usage, fileIds });
           }
         }
@@ -432,7 +490,7 @@ async function readPiSession(file: string, agent: AgentSource): Promise<PiSessio
   };
 }
 
-function piParents(sessions: ReadonlyMap<string, PiSession>, home: string): Map<string, string> {
+function piParents(sessions: ReadonlyMap<string, PiSession>, home: string, aliases: ReadonlyMap<string, string>): Map<string, string> {
   const byId = new Map<string, string | null>();
   for (const [file, session] of sessions) {
     const id = session.header?.id;
@@ -444,7 +502,7 @@ function piParents(sessions: ReadonlyMap<string, PiSession>, home: string): Map<
     if (!parent) continue;
     const resolved = path.resolve(path.dirname(file), parent.replace(/^~(?=\/|$)/, home));
     const id = /^[^/\\]+$/.test(parent) ? byId.get(parent) : undefined;
-    const parentFile = sessions.has(resolved) ? resolved : id;
+    const parentFile = sessions.has(resolved) ? resolved : aliases.get(resolved) ?? id;
     if (parentFile) parents.set(file, parentFile);
   }
   return parents;
@@ -461,7 +519,8 @@ function piReplayPrefix(session: PiSession, parent: PiSession, forkAt: string): 
     const original = originals
       ? (copy.id ? originals.get(copy.id) : undefined) ?? (replacement ? originals.get(replacement) : undefined)
       : parent.entries[copied];
-    if (!original || original.timestamp > forkAt || original.timestamp !== copy.timestamp || original.signature !== copy.signature) break;
+    if (!original || original.timestamp > forkAt || original.timestamp !== copy.timestamp ||
+        (original.filledSignature ?? original.signature) !== (copy.filledSignature ?? copy.signature)) break;
     const replacedTurn = replacement && original.id === replacement && original.carrier === "model_usage" && copy.carrier === "assistant";
     if (original.carrier !== copy.carrier && !replacedTurn) break;
     if (copied >= session.inherited && original.replayCost !== copy.replayCost) break;

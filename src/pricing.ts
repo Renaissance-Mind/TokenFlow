@@ -416,6 +416,15 @@ function builtinPricingAlias(model: string): string | null {
 function applyDatedPricing(pricing: PricingProfile, model: string, timestamp: string): PricingProfile {
   const time = Date.parse(timestamp);
   if (!Number.isFinite(time)) return pricing;
+  const history = pricing.history;
+  if (history) {
+    const requested = model.trim().replace(/\[1m\]$/i, "");
+    const direct = history.vendor === "openai"
+      ? /^(?:(?:openai|openai-codex)[/@])?gpt-[^/]+$/i.test(requested)
+      : /^(?:anthropic\/)?claude-[^/]+$/i.test(requested);
+    const period = direct ? history.periods.find(entry => time < entry.until) : undefined;
+    if (period) return { ...pricing, ...period.rates };
+  }
   const schedule = deepseekV4PricingSchedule(model, time) ?? geminiPricingSchedule(model, time, pricing);
   return schedule ? { ...pricing, ...schedule } : pricing;
 }

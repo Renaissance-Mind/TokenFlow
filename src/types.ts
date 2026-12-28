@@ -65,6 +65,10 @@ export interface UsageEvent extends UsageTotals {
   nativeClaudeSessionId?: string;
   isSidechain?: boolean;
   claudeSessionAliases?: string[];
+  claudeResponseId?: string;
+  claudeRequestId?: string;
+  claudeCompletedAt?: string;
+  claudeCopySessions?: string[];
   agent: AgentSource;
   bot?: string;
   botName?: string;
@@ -96,6 +100,10 @@ export interface PricingRate {
 }
 
 export interface PricingProfile extends PricingRate {
+  history?: {
+    vendor: "openai" | "anthropic";
+    periods: Array<{ until: number; rates: Partial<PricingRate> }>;
+  };
   pricingSource?: "litellm" | "models.dev" | "curated" | "supplemental";
   vendorModel?: string;
   modelId: string;

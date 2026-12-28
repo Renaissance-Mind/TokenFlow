@@ -223,6 +223,45 @@ function preferExplicitOutput(earlier: Entry, copy: Entry): void {
     earlier.event = { ...copy.event, timestamp: earlier.event.timestamp, bucketStart: earlier.event.bucketStart };
   }
 }
+
+function reconcileChatExports(calls: Entry[]): Entry[] {
+  const outsideChat: Entry[] = [];
+  const byResponse = new Map<string, Map<string | undefined, Entry>>();
+  for (const call of calls) {
+    if (call.rank !== 0 || !call.response) {
+      outsideChat.push(call);
+      continue;
+    }
+    const e = call.event;
+    const key = JSON.stringify([call.response, e.model, e.inputTokens, e.cachedInputTokens, e.cacheCreationTokens,
+      outputTokensForReplay(e), call.reasoning, e.totalTokens]);
+    const requests = byResponse.get(key) ?? new Map<string | undefined, Entry>();
+    const earlier = requests.get(call.serviceRequest);
+    if (earlier) preferExplicitOutput(earlier, call);
+    else requests.set(call.serviceRequest, call);
+    byResponse.set(key, requests);
+  }
+  for (const requests of byResponse.values()) {
+    const anonymous = requests.get(undefined);
+    requests.delete(undefined);
+    if (!requests.size) {
+      if (anonymous) outsideChat.push(anonymous);
+      continue;
+    }
+    if (anonymous && requests.size === 1) {
+      const [named] = requests.values();
+      const sessionId = named.event.sessionId;
+      preferExplicitOutput(named, anonymous);
+      named.event.sessionId = sessionId;
+      if (time(anonymous.event) < time(named.event)) {
+        named.event = { ...named.event, timestamp: anonymous.event.timestamp, bucketStart: anonymous.event.bucketStart };
+      }
+    }
+    appendItems(outsideChat, [...requests.values()]);
+  }
+  return outsideChat;
+}
+
 function reconcile(native: Entry[], otel: Entry[], credits: Credit[], records: Entry[]): UsageEvent[] {
   const exportedCalls = new Map<string, Entry>();
   for (const call of otel.sort((a, b) => time(a.event) - time(b.event))) {
@@ -234,21 +273,8 @@ function reconcile(native: Entry[], otel: Entry[], credits: Credit[], records: E
     } else exportedCalls.set(call.key, call);
   }
   const calls = [...exportedCalls.values()];
-  const seenChat = new Map<string, Entry>();
-  const retained = calls.filter(call => {
-    if (call.rank === 0 && call.response) {
-      const e = call.event;
-      const key = JSON.stringify([call.response, call.serviceRequest, e.model, e.inputTokens, e.cachedInputTokens, e.cacheCreationTokens,
-        outputTokensForReplay(e), call.reasoning, e.totalTokens]);
-      const earlier = seenChat.get(key);
-      if (earlier) {
-        preferExplicitOutput(earlier, call);
-        return false;
-      }
-      seenChat.set(key, call);
-    }
-    return !calls.some(other => other.rank! < call.rank! && ((call.trace && other.trace === call.trace) || (call.response && other.response === call.response)));
-  });
+  const retained = reconcileChatExports(calls).filter(call =>
+    !calls.some(other => other.rank! < call.rank! && ((call.trace && other.trace === call.trace) || (call.response && other.response === call.response))));
   const groups = new Map<string, Entry[]>();
   for (const entry of unique(native)) { const key = pair(entry.event); const group = groups.get(key) || []; group.push(entry); groups.set(key, group); }
   const events: UsageEvent[] = [], attributed = new Map<string, number>(), after = new Map<string, number>();

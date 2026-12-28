@@ -4,6 +4,20 @@ import { aggregateEvents } from "../src/usage-buckets.js";
 import { toUsageSnapshotPayload } from "../src/ingest-payload.js";
 
 describe("Claude Code parser", () => {
+  it.each([false, true])("keeps valid sibling advice beside a duplicate token field in a wrapped record %s", wrapped => {
+    const path = "/tmp/claude.jsonl";
+    const message = '{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"claude-opus-5","input_tokens":1000,"input_tokens":8,"output_tokens":1},{"type":"advisor_message","model":"claude-opus-5","input_tokens":9,"output_tokens":2}]}}';
+    const row = '{"timestamp":"2026-09-15T12:00:00Z","message":' + message + '}';
+    const line = wrapped ? '{"type":"progress","data":{"message":' + row + '}}' : row;
+    expect(parseClaudeJsonl(line, { sourcePath: path }).map(event => [event.inputTokens, event.outputTokens]))
+      .toEqual([[10, 1], [9, 2]]);
+  });
+
+  it("uses an independent cache duration to exclude advisors copied in compaction", () => {
+    const line = '{"timestamp":"2026-01-01T00:00:00Z","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":4,"ephemeral_5m_input_tokens":7,"ephemeral_5m_input_tokens":1}},{"type":"advisor_message","model":"claude-opus-5","input_tokens":8,"output_tokens":1}]}}}';
+    expect(parseClaudeJsonl(line, { sourcePath: "/tmp/claude.jsonl" })).toEqual([]);
+  });
+
   it("skips Agent SDK forkSession copies even when the parent transcript is absent", () => {
     // Wire fields from ccusage's Agent SDK forkSession regression.
     const timestamp = "2026-12-17T00:00:00Z";

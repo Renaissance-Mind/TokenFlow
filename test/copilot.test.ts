@@ -14,6 +14,25 @@ const checkpoint = (id: string, timestamp: string, credits: number) => ({ type: 
 const shutdown = (id: string, timestamp: string, credits: number, modelCredits: number) => ({ type: "session.shutdown", id, timestamp, data: { totalNanoAiu: credits * 1e9, modelMetrics: { "test-model": { usage: { inputTokens: 100, outputTokens: 50 }, totalNanoAiu: modelCredits * 1e9 } } } });
 
 describe("Copilot native local sources", () => {
+  it.each([1, 2])("reconciles an anonymous export against %i distinct named requests", async count => {
+    const r = await home();
+    const file = path.join(r, ".copilot/otel/chat.jsonl");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const span = (id: string, time: string, request?: string) => ({
+      type: "span", traceId: id, spanId: id, name: "chat test-model", endTime: time,
+      attributes: { "gen_ai.response.model": "test-model", "gen_ai.response.id": "shared",
+        "gen_ai.conversation.id": "s", "github.copilot.service_request_id": request,
+        "gen_ai.usage.input_tokens": 100, "gen_ai.usage.output_tokens": 10 },
+    });
+    const copy = span("copy", "2026-01-02T08:59:00Z");
+    const first = span("first", "2026-01-02T09:00:00Z", "a");
+    const second = span("second", "2026-01-02T09:01:00Z", "b");
+    await fs.writeFile(file, [copy, first, ...(count === 2 ? [second] : [])].map(row => JSON.stringify(row)).join("\n"));
+    const { events } = await collectCopilot(r);
+    expect(events.map(event => event.timestamp)).toEqual(count === 1
+      ? ["2026-01-02T08:59:00.000Z"] : ["2026-01-02T09:00:00.000Z", "2026-01-02T09:01:00.000Z"]);
+  });
+
   it("consumes model credits once when two shutdowns share a timestamp", async () => {
     const r = await home();
     const timestamp = "2026-01-02T10:20:00.000Z";

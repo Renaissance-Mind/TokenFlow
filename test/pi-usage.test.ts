@@ -29,6 +29,46 @@ async function collect(journals: Record<string, object[]>) {
 }
 
 describe("Pi and Oh My Pi usage", () => {
+  it("records the provider separately from the model shown in Pi", () => {
+    const events = parsePiJsonl(jsonl(
+      { type: "usage", timestamp, provider: "openai-codex", model: "gpt-5.6-luna", usage: { input: 100 } },
+      { type: "model_usage", timestamp, provider: "openrouter", model: "openrouter/deepseek/deepseek-v4-pro", usage: { input: 100 } },
+      { type: "message", timestamp, message: { role: "assistant", provider: "google-vertex", model: "gemini-3-flash-preview", usage: { input: 100 } } },
+    ), { sourcePath: "session.jsonl" });
+    expect(events.map(event => event.pricingModel)).toEqual([
+      "openai/gpt-5.6-luna", "openrouter/deepseek/deepseek-v4-pro", "vertex_ai/gemini-3-flash-preview",
+    ]);
+  });
+
+  it("matches a fork whose copy includes orchestration in its filled total", async () => {
+    const original = assistant("a", "root", 100, 0.1);
+    const parent = { ...original, message: { ...original.message, usage: {
+      ...original.message.usage, totalTokens: undefined, orchestration: { input: 40, cacheRead: 0, output: 4 },
+    } } };
+    const copy = { ...parent, message: { ...parent.message, usage: { ...parent.message.usage, totalTokens: 144 } } };
+    const events = await collect({
+      "parent.jsonl": [session("parent"), rootEntry, parent],
+      "child.jsonl": [{ ...session("child"), parentSession: "parent", timestamp: forkTime }, rootEntry, copy,
+        { ...assistant("own", "a", 180, 0.1), timestamp: forkTime }],
+    });
+    expect(events.filter(event => event.sessionId === "child").map(event => event.totalTokens)).toEqual([180]);
+    expect(events.reduce((sum, event) => sum + event.totalTokens, 0)).toBe(280);
+  });
+
+  it("rejects a transcript hard-linked into two separately configured stores", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "tokenflow-pi-links-"));
+    temp.push(home);
+    const mainStore = path.join(home, "main"), otherStore = path.join(home, "other");
+    await fs.mkdir(mainStore);
+    await fs.mkdir(otherStore);
+    const file = path.join(mainStore, "journal.jsonl");
+    await fs.writeFile(file, jsonl(session("main"), rootEntry, assistant("main", "root", 100, 0.1)));
+    await fs.link(file, path.join(otherStore, "alias.jsonl"));
+    const config = path.join(home, ".config/claude/ccusage.json");
+    await fs.mkdir(path.dirname(config), { recursive: true });
+    await fs.writeFile(config, JSON.stringify({ pi: { stores: [{ name: "other", path: otherStore }] } }));
+    await expect(collectPiStores(home, [mainStore])).rejects.toThrow(/share a transcript/);
+  });
   it("preserves distinct journal timestamps that represent the same instant", async () => {
     const entry = { ...assistant("unused", "unused", 10, 0.1), id: undefined, parentId: undefined };
     const utc = { ...entry, timestamp: "2026-01-02T00:00:00.000Z" };

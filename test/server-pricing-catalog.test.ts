@@ -30,6 +30,21 @@ const catalog = {
 };
 
 describe("server pricing catalog", () => {
+  it("uses rates from the recorded day after importing a historical quote", () => {
+    const historical = parsePricingCatalog({
+      version: catalog.version,
+      profiles: [{ ...catalog.profiles[0], modelId: "gpt-5.6-luna", displayName: "GPT-5.6 Luna",
+        inputUsdPerMillion: "0.2", outputUsdPerMillion: "1.2", history: {
+          vendor: "openai", periods: [{ until: Date.parse("2026-07-30T00:00:00Z"), rates: { inputUsdPerMillion: "1" } }],
+        } }],
+    });
+    const base = { agent: "pi" as const, model: "gpt-5.6-luna", sessionId: "s", sourcePath: "session.jsonl",
+      timestamp: "2026-07-29T00:00:00.000Z", bucketStart: "2026-07-29T00:00:00.000Z",
+      inputTokens: 100_000, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, cacheCreationTokens: 0, totalTokens: 100_000 };
+    expect(aggregateEvents([base], historical.profiles)[0].cost.totalUsd).toBe("0.100000");
+    expect(aggregateEvents([{ ...base, pricingModel: "openrouter/gpt-5.6-luna" }], historical.profiles)[0].cost.totalUsd).toBe("0.020000");
+  });
+
   it("classifies long requests for a model absent from the collector's bundled table", () => {
     const pricing = parsePricingCatalog(catalog);
     const buckets = aggregateEvents(
