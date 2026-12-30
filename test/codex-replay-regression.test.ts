@@ -33,6 +33,33 @@ async function collect(rows: object[]) {
   return (await collectLocalUsage(home)).events.filter(event => event.agent === "codex");
 }
 describe("Codex first-response replay boundaries", () => {
+  it("keeps the tier of a compaction known to the parent before the fork", () => {
+    const first = "2026-09-01T00:00:01.000Z";
+    const fork = "2026-09-01T00:00:02.000Z";
+    const late = "2026-09-01T00:00:03.000Z";
+    const compaction = (timestamp: string, input: number) => ({ type: "token_usage_record", timestamp,
+      payload: { response_id: "a", usage: { input_tokens: input } } });
+    const read = (id: string, tier: string, forked_from_id?: string): CodexSession => {
+      const compactionHistory = new Map<string, string>();
+      const parser = createCodexJsonlParser({ sourcePath: id + ".jsonl", compactionHistory, useReplayPlan: true });
+      const rows = [
+        { type: "session_meta", timestamp: forked_from_id ? fork : first, payload: { id, forked_from_id } },
+        { type: "turn_context", payload: { model: "gpt-5.6-luna" } },
+        { type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { service_tier: tier } } },
+        compaction(first, 50), ...(forked_from_id ? [] : [compaction(late, 75)]),
+        { type: "compacted", payload: { compaction_response_id: "a" } },
+      ];
+      for (const row of rows) parser.pushLine(JSON.stringify(row));
+      return { ...(parser.snapshot() as CodexCheckpoint).session!, events: parser.finish(), compactions: compactionHistory };
+    };
+    const parent = read("parent", "fast");
+    const child = read("child", "standard", "parent");
+    expect(parent.compactions.get("a")).toBe(first);
+    expect(dedupeCodexSessions([parent, child])).toMatchObject([
+      { inputTokens: 50, timestamp: first, recordedServiceTier: "fast", sessionId: "parent" },
+    ]);
+  });
+
   it("retains the raw replay probe across incremental parser checkpoints", () => {
     const options = { sourcePath: "/fixture/child.jsonl", useReplayPlan: true };
     const first = createCodexJsonlParser(options);

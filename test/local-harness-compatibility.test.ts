@@ -50,6 +50,35 @@ const jsonl = (...rows: object[]) =>
   rows.map((row) => JSON.stringify(row)).join("\n");
 
 describe("local harness compatibility", () => {
+  it("keeps a numeric-only Neon ID as a fallback and leaves idle SQLite sidecars untouched", async () => {
+    const home = await root();
+    delete process.env.ANTIGRAVITY_DATA_DIR;
+    const dir = path.join(home, ".gemini/antigravity/conversations");
+    await fs.mkdir(dir, { recursive: true });
+    const dbs = [path.join(dir, "numeric.db"), path.join(dir, "named.db")];
+    for (const [index, db] of dbs.entries()) {
+      const generation = (response: string, name?: string) => proto([1, proto(
+        [3, 1533], [4, proto([1, 1533], [2, 1_000], [3, 200], [5, 300], [11, response])],
+        [9, proto([4, proto([1, 1798506000])])], ...(name ? [[19, name] as [number, string]] : []),
+      )]);
+      sqlite(db, "PRAGMA journal_mode=WAL; CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);" +
+        "INSERT INTO gen_metadata VALUES(1,X'" + generation("copied", index ? "gemini-4-neon-c" : undefined).toString("hex") + "');" +
+        (index ? "" : "INSERT INTO gen_metadata VALUES(2,X'" + generation("numeric-only").toString("hex") + "');"));
+      await fs.appendFile(db + "-wal", "");
+      expect((await fs.stat(db + "-wal")).size).toBe(0);
+    }
+    const sidecars = () => Promise.all(dbs.flatMap(db => ["-wal", "-shm"].map(suffix =>
+      fs.stat(db + suffix, { bigint: true }).then(stat => [stat.size, stat.mtimeNs], error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      }))));
+    const before = await sidecars();
+    const result = await collectAntigravity(home);
+    expect(result.events.map(row => row.model).sort()).toEqual(["gemini-4-neon-c", "model_placeholder_m533"]);
+    expect(result.events.map(row => row.totalTokens).sort()).toEqual([1_500, 1_500]);
+    expect(await sidecars()).toEqual(before);
+  });
+
   it("uses a same-ID Antigravity row label without misattributing a different retry model", async () => {
     const home = await root(); delete process.env.ANTIGRAVITY_DATA_DIR;
     const dir = path.join(home, ".gemini/antigravity/conversations"); await fs.mkdir(dir, { recursive: true });

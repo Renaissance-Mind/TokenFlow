@@ -14,7 +14,8 @@ import type { UsageEvent } from "./types.js";
 export const ACCOUNTING_REVISION = 1;
 // Other agents, including named Pi stores, now distinguish unclassified totals from output.
 const unchangedSourceRevisions = new Map([
-  ["claude", 4], ["cline", 1], ["copilot", 5], ["dsh", 4], ["grok", 1], ["antigravity", 3], ["hermes", 2], ["qwen", 2],
+  ["claude", 5], ["cline", 1], ["codex", 4], ["copilot", 5], ["dsh", 5], ["grok", 1],
+  ["antigravity", 4], ["hermes", 2], ["qwen", 2],
 ]);
 export interface SourceProof { id: string; bytes: number; digest: string; prefix_bytes?: number; prefix_digest?: string; revision?: number; daily?: UsageSnapshotDay[] }
 export interface Coverage { agent: string; day: string; revision: number; sources: Array<SourceProof> }

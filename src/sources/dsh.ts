@@ -107,7 +107,12 @@ export function createDshParser(sourcePath: string, saved?: unknown): DshParser 
       if (!timestamp) throw new Error(`Invalid dsh usage timestamp in ${sourcePath}`);
       const message = recordField(data, "message");
       const source = recordField(message, "source");
-      const selectedModel = compaction ? stringField(data, "model") : stringField(source, "model") || model;
+      const response = recordField(recordField(source, "replayState"), "response");
+      const reportedModel = response?.responseModel;
+      const respondingModel = typeof reportedModel === "string" && Buffer.byteLength(reportedModel) <= 256 &&
+        !/\p{Cc}/u.test(reportedModel) ? reportedModel.trim() : "";
+      // A routed call can name a different model without changing the session route.
+      const selectedModel = compaction ? stringField(data, "model") : respondingModel || stringField(source, "model") || model;
       const selectedProvider = compaction ? stringField(data, "provider") : stringField(source, "provider") || provider;
       const totals = baseTotalsFromRecord(usage, {
         input: "inputTokens", output: "outputTokens", cacheRead: "cacheReadTokens",

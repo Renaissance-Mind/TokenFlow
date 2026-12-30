@@ -1,7 +1,7 @@
 import { appendItems } from "../arrays.js";
 import { discoveredFile, scannedBytes } from "../scan-progress.js";
 import { execFile } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { createReadStream, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -87,48 +87,46 @@ async function readSqliteRows<T extends object>(file: string, query: string): Pr
 export async function archivedSqliteSnapshot(
   file: string,
 ): Promise<{ path: string; close: () => Promise<void> }> {
-  const handle = await fs.open(physicalSourcePath(file), "r");
+  const live = { path: file, close: async () => {} };
+  const physical = physicalSourcePath(file);
+  const sidecar = async (suffix: string) => {
+    const file = Buffer.isBuffer(physical) ? Buffer.concat([physical, Buffer.from(suffix)]) : physical + suffix;
+    return fs.stat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+  };
+  const state = () => Promise.all([fs.stat(physical, { bigint: true }), sidecar("-wal"), sidecar("-journal")]);
+  const version = (stat: BigIntStats | null) => stat && [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  const [database, wal, journal] = await state();
+  if (wal?.size || journal) return live;
+
+  const handle = await fs.open(physical, "r");
   const header = Buffer.alloc(20);
   try {
     await handle.read(header, 0, header.length, 0);
   } finally {
     await handle.close();
   }
-  const exists = async (name: string) =>
-    fs
-      .stat(name)
-      .then(() => true)
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      });
-  if (
-    header[18] !== 2 ||
-    (await exists(`${file}-wal`)) ||
-    (await exists(`${file}-journal`))
-  )
-    return { path: file, close: async () => {} };
-  // Serialized WAL-mode databases without sidecars are immutable archives.
-  const before = await fs.stat(physicalSourcePath(file));
+  if (header[18] !== 2 || header[19] !== 2) return live;
+
+  // A closed WAL database may retain a zero-length journal and its shared memory file.
+  // Use a private snapshot when both the database and the empty WAL stay stable.
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tokenflow-sqlite-"));
   const snapshot = path.join(dir, "archive.db");
+  let retained = false;
   try {
-    await fs.copyFile(physicalSourcePath(file), snapshot);
-    const after = await fs.stat(physicalSourcePath(file));
-    if (
-      before.size !== after.size ||
-      before.mtimeMs !== after.mtimeMs ||
-      (await exists(`${file}-wal`))
-    )
-      throw new Error(`SQLite archive changed during snapshot: ${file}`);
-  } catch (error) {
-    await fs.rm(dir, { recursive: true, force: true });
-    throw error;
+    await fs.copyFile(physical, snapshot);
+    const [current, currentWal, currentJournal] = await state();
+    if (currentJournal || version(database) !== version(current) || version(wal) !== version(currentWal)) return live;
+    retained = true;
+    return {
+      path: pathToFileURL(snapshot).href + "?immutable=1",
+      close: () => fs.rm(dir, { recursive: true, force: true }),
+    };
+  } finally {
+    if (!retained) await fs.rm(dir, { recursive: true, force: true });
   }
-  return {
-    path: `${pathToFileURL(snapshot).href}?immutable=1`,
-    close: () => fs.rm(dir, { recursive: true, force: true }),
-  };
 }
 
 export async function tableColumns(

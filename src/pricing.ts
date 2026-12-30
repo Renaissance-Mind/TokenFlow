@@ -280,8 +280,13 @@ function resolveLegacyPricing(model: string, extraProfiles: PricingProfile[] = [
   return null;
 }
 
-export function resolvePricingAt(model: string, timestamp: string, extraProfiles: PricingProfile[] = []): PricingProfile | null {
-  const pricing = resolvePricing(model, extraProfiles);
+export function resolvePricingAt(model: string, timestamp: string, extraProfiles: PricingProfile[] = [], agent?: AgentSource): PricingProfile | null {
+  let pricing = resolvePricing(model, extraProfiles);
+  if (!pricing && agent === "antigravity") {
+    const fallbackId = "antigravity/" + model;
+    const estimate = resolvePricing(fallbackId, extraProfiles);
+    if (estimate?.modelId === fallbackId) pricing = estimate;
+  }
   return pricing ? applyDatedPricing(pricing, model, timestamp) : null;
 }
 

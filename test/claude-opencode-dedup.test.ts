@@ -50,6 +50,17 @@ describe("Claude transcript reconciliation", () => {
     });
     expect(events.map(event => [event.outputTokens, event.recordedCostUsd])).toEqual([[2, "1.5"], [9, "4"]]);
   });
+  it.each([false, true])("keeps distinct prompts under a reused gateway response ID in either order %s", async reverse => {
+    const call = (request: string | undefined, input: number, output: number, time: string, sidechain = false) => {
+      const entry = row(request, output, sidechain, time);
+      return { ...entry, message: { ...entry.message, id: "msg_gateway_reused", usage: { input_tokens: input, output_tokens: output } } };
+    };
+    const second = "2026-09-15T12:00:02Z", third = "2026-09-15T12:00:05Z";
+    const rows = [call(undefined, 100, 10, timestamp), call(undefined, 200, 20, second),
+      call("rewrite", 200, 17, second, true), call("separate", 9, 4, third, true)];
+    const events = await collect({ "session-a.jsonl": reverse ? rows.reverse() : rows });
+    expect(events.map(event => event.totalTokens).sort((a, b) => a - b)).toEqual([13, 110, 220]);
+  });
 });
 
 // Native SQLite and JSONL schemas from ccusage 72b8ad4 unified Claude Agent fixtures.

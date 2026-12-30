@@ -78,13 +78,15 @@ export function createClaudeJsonlParser(options: ParseOptions, saved?: unknown):
         const transcriptSession = sessionId ?? claudeTranscriptSession(options.sourcePath);
         if (transcriptSession && forkedFrom !== transcriptSession) return;
       }
-      const dedupeId = messageId || requestId ? JSON.stringify([
-        messageId, requestId,
-        ...(requestId ? [] : [sessionId || options.sourcePath, ...(/^(msg_|resp_)/.test(messageId || "") ? [] : [timestamp])]),
-      ]) : null;
-
       const totals = normalizeClaudeUsage(usage);
       if (!totals) { reportSourceIssue(options.sourcePath, "invalid Claude token total"); return; }
+      // Gateways can reuse native IDs. Keep distinct prompts when the journal supplies no request ID.
+      const prompt = [totals.inputTokens, totals.cachedInputTokens, totals.cacheCreationTokens];
+      const anonymous = /^(msg_|resp_)/.test(messageId || "") && prompt.some(Boolean) ? prompt : [...prompt, timestamp];
+      const dedupeId = messageId || requestId ? JSON.stringify([
+        messageId, requestId,
+        ...(requestId ? [] : [sessionId || options.sourcePath, anonymous]),
+      ]) : null;
       const recordedCostUsd = typeof row.costUSD === "number" ? optionalDecimalString(row.costUSD) : undefined;
       const common = { agent: "claude" as const, sessionId, sourcePath: options.sourcePath, timestamp, bucketStart,
         ...(row.isSidechain === true ? { isSidechain: true } : {}) };
@@ -193,16 +195,23 @@ export function dropClaudeReplayCopies(events: UsageEvent[]): UsageEvent[] {
   for (const rows of responses.values()) {
     if (rows.length < 2) continue;
     const parents = rows.filter(row => !row.isSidechain);
-    const matches = (parent: UsageEvent, copy: UsageEvent) =>
-      (parent.timestamp === copy.timestamp || parent.claudeCompletedAt === copy.timestamp) &&
-      copySessions(copy).some(session => copySessions(parent).includes(session)) &&
-      sameClaudePrompt(parent, copy) &&
-      (parent.outputTokens === copy.outputTokens || !!parent.claudeCompletedAt && copy.outputTokens <= 1);
-    for (const sidechain of rows.filter(row => row.isSidechain)) {
-      if (parents.filter(parent => matches(parent, sidechain)).length === 1) replay.add(sidechain);
-    }
     const named = parents.filter(row => row.claudeRequestId);
     const unnamed = parents.filter(row => !row.claudeRequestId);
+    const distinctRequests = new Set(named.map(row => row.claudeRequestId)).size > 1;
+    const distinctPrompts = unnamed.length > 0 && new Set(parents.map(row =>
+      JSON.stringify([row.inputTokens, row.cachedInputTokens, row.cacheCreationTokens]))).size > 1;
+    const reused = distinctRequests || distinctPrompts;
+    const sharesOrigin = (parent: UsageEvent, copy: UsageEvent) =>
+      (parent.timestamp === copy.timestamp || parent.claudeCompletedAt === copy.timestamp) &&
+      copySessions(copy).some(session => copySessions(parent).includes(session)) &&
+      sameClaudePrompt(parent, copy);
+    const matches = (parent: UsageEvent, copy: UsageEvent) =>
+      sharesOrigin(parent, copy) &&
+      (parent.outputTokens === copy.outputTokens || !!parent.claudeCompletedAt && copy.outputTokens <= 1);
+    for (const sidechain of rows.filter(row => row.isSidechain)) {
+      const matchingParents = parents.filter(parent => reused ? sharesOrigin(parent, sidechain) : matches(parent, sidechain));
+      if (matchingParents.length === 1) replay.add(sidechain);
+    }
     for (const parent of named) {
       const copies = unnamed.filter(copy => matches(parent, copy));
       if (copies.length === 1 && named.filter(other => matches(other, copies[0])).length === 1) replay.add(copies[0]);

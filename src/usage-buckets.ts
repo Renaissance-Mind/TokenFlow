@@ -69,7 +69,7 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
     let eventPricing = bucketPricing.get(key);
     if (eventPricing === undefined) {
       eventPricing = (event.agent === "cline" ? resolvePricingAt(event.model, bucketStart, pricingProfiles) : null)
-        || resolvePricingAt(pricingModel, bucketStart, pricingProfiles);
+        || resolvePricingAt(pricingModel, bucketStart, pricingProfiles, event.agent);
       bucketPricing.set(key, eventPricing);
     }
     addTotals(bucket, event);

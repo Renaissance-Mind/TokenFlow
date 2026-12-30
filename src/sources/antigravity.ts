@@ -115,7 +115,6 @@ const MODEL_IDS: Record<number, string> = {
   1528: "gemini-4-hydrogen-xhigh",
   1530: "gemini-4-hydrogen-tiered-high",
   1532: "gemini-4-neon-high",
-  1533: "gemini-4-neon-medium",
   1535: "gemini-4-neon-xhigh",
   1537: "gemini-pro-orchestrator-neon",
   1669: "gemini-flash-worker-agy",

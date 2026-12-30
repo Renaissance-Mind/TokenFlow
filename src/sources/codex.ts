@@ -133,7 +133,7 @@ export function createCodexJsonlParser(options: ParseOptions, saved?: unknown): 
           session.spawnedRecordIndex = events.length;
           suppressInheritedSubagentReplay = false;
         }
-        options.compactionHistory?.set(id, timestamp);
+        if (!pending.has(id)) options.compactionHistory?.set(id, timestamp);
         const rawModel = modelFromContextPayload(payload || {});
         const model = rawModel ? normalizeAgentModelForUsage("codex", rawModel) : currentModel;
         const event: ParsedCodexUsageEvent = { agent: "codex", model: model.model,

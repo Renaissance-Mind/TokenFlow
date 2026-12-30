@@ -15,6 +15,22 @@ const settlement = (seq: number, turn = 1, step = 1, counts = usage) => row("ass
 const parse = (...records: unknown[]) => parseDshJsonl(records.map((record) => JSON.stringify(record)).join("\n"), "/sessions/session.v3.jsonl");
 
 describe("dsh Session accounting", () => {
+  it("prices a routed response by its concrete model and leaves the request route available", () => {
+    const routed = (seq: number, responseModel: unknown, stream = false) => row("assistant/message", seq, {
+      turn: 1, step: seq, message: { role: "assistant", source: { provider: "boundless", model: "auto",
+        replayState: { response: { responseModel } } } },
+      ...(stream ? { stream: [{ type: "chunk", chunk: { type: "usage", usage } }] } : { usage }),
+    });
+    const events = parse(header(), row("request/context", 1, { provider: "boundless", model: "auto" }),
+      routed(2, "deepseek/deepseek-v4.1-flash-1214"), routed(3, "  z-ai/glm-5.3  ", true),
+      routed(4, "x".repeat(257)), routed(5, "new-model\n"), routed(6, 4));
+    expect(events.map(({ model, pricingModel, totalTokens }) => [model, pricingModel, totalTokens])).toEqual([
+      ["deepseek-v4.1-flash-1214", "boundless/deepseek/deepseek-v4.1-flash-1214", 160],
+      ["glm-5.3", "boundless/z-ai/glm-5.3", 160],
+      ["auto", "boundless/auto", 160], ["auto", "boundless/auto", 160], ["auto", "boundless/auto", 160],
+    ]);
+  });
+
   it("counts disjoint cache buckets and keeps reasoning inside output", () => {
     const events = parse(header(), request, row("user/message", 1, { text: "PRIVATE_PROMPT" }), settlement(2));
     expect(events).toHaveLength(1);
