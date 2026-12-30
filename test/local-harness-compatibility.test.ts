@@ -76,6 +76,12 @@ describe("local harness compatibility", () => {
     const result = await collectAntigravity(home);
     expect(result.events.map(row => row.model).sort()).toEqual(["gemini-4-neon-c", "model_placeholder_m533"]);
     expect(result.events.map(row => row.totalTokens).sort()).toEqual([1_500, 1_500]);
+    const snapshot = toUsageSnapshotPayload(aggregateEvents(result.events));
+    for (const row of snapshot.daily) {
+      expect(row.slots?.[0]).toMatchObject({
+        pricing_model: "gemini/gemini-4-neon", total_cost_usd: "0.006045", pricing_status: "priced",
+      });
+    }
     expect(await sidecars()).toEqual(before);
   });
 

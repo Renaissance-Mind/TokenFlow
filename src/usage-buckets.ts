@@ -1,4 +1,4 @@
-import { calculateCost, pricingContextTokens, resolvePricingAt } from "./pricing.js";
+import { antigravityBasePriceModel, calculateCost, pricingContextTokens, resolvePricingAt } from "./pricing.js";
 import type { CostBreakdown, PricingProfile, UsageBucket, UsageEvent, UsageTotals } from "./types.js";
 
 const ZERO_COST: CostBreakdown = {
@@ -70,6 +70,13 @@ export function aggregateEvents(events: UsageEvent[], pricingProfiles: PricingPr
     if (eventPricing === undefined) {
       eventPricing = (event.agent === "cline" ? resolvePricingAt(event.model, bucketStart, pricingProfiles) : null)
         || resolvePricingAt(pricingModel, bucketStart, pricingProfiles, event.agent);
+      if (!eventPricing && event.agent === "antigravity") {
+        const baseModel = antigravityBasePriceModel(pricingModel);
+        if (baseModel) {
+          eventPricing = resolvePricingAt(baseModel, bucketStart, pricingProfiles);
+          if (eventPricing) bucket.pricingModel = baseModel;
+        }
+      }
       bucketPricing.set(key, eventPricing);
     }
     addTotals(bucket, event);

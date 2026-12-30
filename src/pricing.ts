@@ -290,6 +290,20 @@ export function resolvePricingAt(model: string, timestamp: string, extraProfiles
   return pricing ? applyDatedPricing(pricing, model, timestamp) : null;
 }
 
+// Older server catalogs already contain the base prices for these ccusage #2992 aliases.
+export function antigravityBasePriceModel(model: string): string | undefined {
+  switch (model) {
+    case "gemini-4-hydrogen-r":
+    case "gemini-flash-worker-agy":
+      return "gemini/gemini-4-hydrogen";
+    case "gemini-4-neon-c":
+    case "gemini-neon":
+    case "gemini-pro-orchestrator-neon":
+    case "model_placeholder_m533":
+      return "gemini/gemini-4-neon";
+  }
+}
+
 export function normalizeModelForPricing(model: string): string {
   return normalizeModelId(model, { resolveConfiguredAlias: true });
 }
