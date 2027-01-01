@@ -467,25 +467,17 @@ export async function readCodexSessionUsage(options: SessionUsageOptions = {}, s
   return buildSessionUsageReport({ ...options, agent: "codex", allAgents: false }, true, signal);
 }
 
-export async function readSessionUsage(options: MultiSessionUsageOptions = {}, signal?: AbortSignal): Promise<SessionUsageReport> {
-  const targetAgent = options.agent?.trim();
-  const codexOnly = targetAgent === "codex" && options.allAgents !== true;
-  return buildSessionUsageReport(
-    {
-      ...options,
-      agent: targetAgent || "all",
-      allAgents: !targetAgent || targetAgent === "all",
-    },
-    codexOnly,
-    signal,
-  );
+function sessionOptions(options: MultiSessionUsageOptions) {
+  const agent = options.agent?.trim() || "all";
+  return { ...options, agent, allAgents: agent === "all" };
 }
 
-async function buildSessionUsageReport(
-  options: MultiSessionUsageOptions & { agent: string; allAgents: boolean },
-  legacyCodexShape: boolean,
-  signal?: AbortSignal,
-): Promise<SessionUsageReport> {
+export async function readSessionUsage(options: MultiSessionUsageOptions = {}, signal?: AbortSignal): Promise<SessionUsageReport> {
+  const resolved = sessionOptions(options);
+  return buildSessionUsageReport(resolved, resolved.agent === "codex" && options.allAgents !== true, signal);
+}
+
+async function sessionWindow(options: ReturnType<typeof sessionOptions>, signal?: AbortSignal) {
   const home = process.env.TOKENFLOW_SCAN_HOME || os.homedir();
   const params = new URLSearchParams({ time_zone: options.timeZone || new Intl.DateTimeFormat().resolvedOptions().timeZone });
   if (options.days !== undefined) {
@@ -506,13 +498,56 @@ async function buildSessionUsageReport(
   const matchesAgent = (agent: string) =>
     options.allAgents ? !isBotOnlyAgent(agent) : agent === options.agent;
 
+  const skippedLogs = sources
+    .filter(source => matchesAgent(source.agent))
+    .reduce((sum, source) => sum + (source.skippedFiles?.length ?? 0), 0);
+
+  const inWindow = (event: UsageEvent) => {
+    if (!matchesAgent(event.agent)) return false;
+    const at = Date.parse(event.timestamp);
+    return at >= start && at <= end;
+  };
+  return { events, inWindow, fromDate, toDate, timeZone, skippedLogs, codexHome, snapshot };
+}
+
+const modelTokenFields = [
+  "inputTokens", "cachedInputTokens", "cacheCreationTokens", "cacheCreation1hTokens",
+  "outputTokens", "reasoningOutputTokens", "extraTotalTokens", "totalTokens",
+] as const;
+
+type ModelTokenRow = Pick<UsageEvent, "agent" | "model"> & Record<typeof modelTokenFields[number], number>;
+
+// Sum the individual events before a mixed-model session loses its token breakdown.
+// Do not read titles or include file, project, request or session identifiers.
+export async function readModelTokens(options: MultiSessionUsageOptions = {}, signal?: AbortSignal) {
+  const { events, inWindow, fromDate, toDate, timeZone, skippedLogs } = await sessionWindow(sessionOptions(options), signal);
+  const rows = new Map<string, ModelTokenRow>();
+  for (const event of events) {
+    if (!inWindow(event)) continue;
+    const { agent, model } = event;
+    const key = JSON.stringify([agent, model]);
+    const row = rows.get(key) ?? {
+      agent, model, inputTokens: 0, cachedInputTokens: 0, cacheCreationTokens: 0, cacheCreation1hTokens: 0,
+      outputTokens: 0, reasoningOutputTokens: 0, extraTotalTokens: 0, totalTokens: 0,
+    };
+    for (const field of modelTokenFields) row[field] += event[field] ?? 0;
+    rows.set(key, row);
+  }
+  const models = [...rows.values()].sort((a, b) => a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model));
+  return { from: fromDate, to: toDate, timeZone, skippedLogs, models };
+}
+
+async function buildSessionUsageReport(
+  options: MultiSessionUsageOptions & { agent: string; allAgents: boolean },
+  legacyCodexShape: boolean,
+  signal?: AbortSignal,
+): Promise<SessionUsageReport> {
+  const { events, inWindow, fromDate, toDate, timeZone, skippedLogs, codexHome, snapshot } = await sessionWindow(options, signal);
   const byFile = new Map<string, { agent: string; file: string; events: UsageEvent[] }>();
   const sqliteFiles = new Set<string>();
   const kimiFiles = new Set<string>();
   for (const event of events) {
-    if (!matchesAgent(event.agent)) continue;
-    const at = Date.parse(event.timestamp);
-    if (!(at >= start && at <= end)) continue;
+    if (!inWindow(event)) continue;
     const fileKey = `${event.agent}\0${event.sourcePath}`;
     const group = byFile.get(fileKey);
     if (group) group.events.push(event);
@@ -524,10 +559,6 @@ async function buildSessionUsageReport(
       kimiFiles.add(event.sourcePath);
     }
   }
-
-  const skippedLogs = sources
-    .filter(source => matchesAgent(source.agent))
-    .reduce((sum, source) => sum + (source.skippedFiles?.length ?? 0), 0);
 
   const report: SessionUsageReport = {
     agent: legacyCodexShape ? "codex" : options.agent,

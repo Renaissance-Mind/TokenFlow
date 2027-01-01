@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { collectLocalUsage } from "../src/file-scan.js";
-import { formatSessionUsage, readCodexSessionUsage } from "../src/session-usage.js";
+import { formatSessionUsage, readCodexSessionUsage, readModelTokens } from "../src/session-usage.js";
 import { formatCostShare, formatSessionTokens } from "../src/session-usage-format.js";
 
 const originalEnv = { ...process.env };
@@ -28,6 +28,30 @@ const usage = (timestamp: string, input: number, model = "gpt-5") => ({
   timestamp, type: "event_msg", payload: { type: "token_count", info: { model, last_token_usage: { input_tokens: input, output_tokens: 20, cached_input_tokens: 50, total_tokens: input + 20 } } },
 });
 const lines = (...rows: object[]) => rows.map(row => JSON.stringify(row)).join("\n") + "\n";
+
+it("exports each model in a mixed session once without session metadata or cost estimates", async () => {
+  const session = lines(
+    meta({ id: "private-id", cwd: "/private/project" }),
+    usage("2026-10-15T00:00:00Z", 100, "gpt-5"),
+    usage("2026-10-15T01:00:00Z", 90, "other-model"),
+    usage("2026-10-15T01:05:00Z", 60, "gpt-5"),
+    usage("2026-10-16T00:00:00Z", 500, "outside"),
+  );
+  await fs.writeFile(path.join(codex, "sessions", "private.jsonl"), session);
+  const options = { agent: "codex", from: "2026-10-15", to: "2026-10-15", timeZone: "UTC" };
+  const report = await readModelTokens(options);
+  const zero = { cacheCreationTokens: 0, cacheCreation1hTokens: 0, reasoningOutputTokens: 0, extraTotalTokens: 0 };
+  expect(report).toEqual({
+    from: options.from, to: options.to, timeZone: "UTC", skippedLogs: 0,
+    models: [
+      { ...zero, agent: "codex", model: "gpt-5", inputTokens: 160, cachedInputTokens: 100, outputTokens: 40, totalTokens: 200 },
+      { ...zero, agent: "codex", model: "other-model", inputTokens: 90, cachedInputTokens: 50, outputTokens: 20, totalTokens: 110 },
+    ],
+  });
+  const original = await readCodexSessionUsage(options);
+  expect(report.models.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(original.totals.totalTokens);
+  expect((await readModelTokens({ ...options, agent: "claude" })).models).toEqual([]);
+});
 
 it("attributes only in-range usage to resumed, archived and forked sessions in the reporting timezone", async () => {
   const start = "2026-10-14T16:00:00Z";
