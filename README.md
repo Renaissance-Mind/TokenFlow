@@ -211,6 +211,30 @@ tokenflow logout
 
 `tokenflow sessions` defaults to the last seven calendar days, including today. Each row identifies the session, project path, and usage within the dates selected. Older sessions appear when they have usage during the range. Use `--from YYYY-MM-DD --to YYYY-MM-DD` for custom dates, `--time-zone Asia/Singapore` to override the local time zone, and `--json` for machine-readable output. The report uses the latest completed local collection, or reads the local Codex logs on demand when no snapshot is available. Session titles, IDs, and paths stay on this device.
 
+### Export token counts by model
+
+Use `sessions --model-tokens` to get JSON grouped by agent and model, including when a session switched models. The export omits titles, paths, IDs and dollar amounts. It uses the same local data and date filters as `sessions`. Check `skippedLogs` for incomplete coverage. Model names and usage volumes can still be sensitive.
+
+```bash
+tokenflow sessions --agent codex --from 2026-10-12 --to 2026-10-18 --time-zone UTC --model-tokens > counts.json
+```
+
+Counts retain each agent's conventions. For Codex, input includes cache reads and writes, and output already includes reasoning. This example prepares separate buckets for standard text pricing with [jq](https://jqlang.org/).
+
+```bash
+jq -e '
+  if .skippedLogs != 0 or (.models | length) == 0 then error("Check log coverage") else
+    [.models[] |
+      if .agent != "codex" or .cacheCreation1hTokens != 0 or .extraTotalTokens != 0
+      then error("Check token accounting") else
+      {model, input: (.inputTokens - .cachedInputTokens - .cacheCreationTokens),
+       cache_read: .cachedInputTokens, cache_write: .cacheCreationTokens, output: .outputTokens}
+      end]
+  end' counts.json > usage.json
+```
+
+For example, [Reduce AI Costs](https://github.com/cheaper-inference/reduce-ai-costs) can compare this volume at provider list prices and Cheaper Inference rates. In a directory containing just the export and a local price snapshot, run `reduce-ai-costs --usage usage.json --catalog prices.json --days 7`. This projects seven complete days over 30 days. Aggregation loses per-request tiers and context lengths, and the estimate excludes subscription terms.
+
 ## Pricing Model
 
 TokenFlow calculates costs locally before upload.

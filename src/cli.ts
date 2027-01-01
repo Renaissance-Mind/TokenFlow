@@ -32,7 +32,7 @@ import { collectLocalUsage } from "./file-scan.js";
 import { installAutoSync } from "./scheduler.js";
 import { readPricingCatalog, refreshPricingCatalog } from "./server-pricing-catalog.js";
 import { formatBotUsage, readBotSessionUsage } from "./bot-usage.js";
-import { formatSessionUsage, readSessionUsage } from "./session-usage.js";
+import { formatSessionUsage, readModelTokens, readSessionUsage } from "./session-usage.js";
 import { formatStatus, type UnpricedModelStatus } from "./status.js";
 import {
   markSyncPlanUploaded,
@@ -236,7 +236,8 @@ async function cmdSessions(argv: string[]): Promise<void> {
   const options = parseOptions(argv);
   if (options.help) {
     process.stdout.write("Inspect local coding session and project usage across agents (Codex, Claude Code, OpenCode, Pi, Antigravity, etc.). Defaults to the last 7 calendar days in your time zone.\n" +
-      "Usage: tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent <agent>] [--json]\n");
+      "Use --model-tokens for JSON totals by agent and model without session details.\n" +
+      "Usage: tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent <agent>] [--json] [--model-tokens]\n");
     return;
   }
   for (const key of ["days", "from", "to", "time-zone", "agent"]) {
@@ -244,13 +245,19 @@ async function cmdSessions(argv: string[]): Promise<void> {
   }
   const days = optionString(options, "days");
   const agent = optionString(options, "agent");
-  const report = await readSessionUsage({
+  const range = {
     days: days === undefined ? undefined : Number(days),
     from: optionString(options, "from"),
     to: optionString(options, "to"),
     timeZone: optionString(options, "time-zone"),
     ...(agent ? { agent } : { allAgents: true }),
-  });
+  };
+  if (options["model-tokens"] !== undefined) {
+    if (options["model-tokens"] !== true) throw new Error("--model-tokens does not take a value");
+    process.stdout.write(JSON.stringify(await readModelTokens(range), null, 2) + "\n");
+    return;
+  }
+  const report = await readSessionUsage(range);
   process.stdout.write(options.json === true ? JSON.stringify(report, null, 2) + "\n" : formatSessionUsage(report));
 }
 
@@ -433,7 +440,7 @@ function printHelp(): void {
       "  tokenflow collect [--watch]",
       "  tokenflow sync",
       "  tokenflow status",
-      "  tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent <agent>] [--json]",
+      "  tokenflow sessions [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent <agent>] [--json] [--model-tokens]",
       "  tokenflow bots [--days N | --from YYYY-MM-DD --to YYYY-MM-DD] [--time-zone IANA] [--agent openclaw|hermes] [--bot <id>] [--json]",
       "  tokenflow update [--source @renaissancemind/tokenflow@latest|/path/to/TokenFlow]",
       "  tokenflow logout",
